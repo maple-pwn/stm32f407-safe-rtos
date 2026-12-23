@@ -1,0 +1,28 @@
+# Build outputs
+build/
+build_debug/
+*.o
+*.d
+*.elf
+*.bin
+*.hex
+*.map
+*.list
+.cache/
+
+# IDE & OS temporary files
+.vscode/
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
+
+# Course materials, personal reports & local submission checklist
+docs/
+1/
+*.pdf
+*.doc
+*.docx
+*.ppt
+*.pptx
+ACCEPTANCE_SELF_CHECK.md
