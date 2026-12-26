@@ -20,15 +20,16 @@ APP_KPRIV_BSS RtosSem g_sem_led;
 APP_KPRIV_BSS RtosSem g_sem_beep;
 APP_KPRIV_BSS RtosSem g_sem_lcd_dma;
 
-/* 硬件在环 (HIL) 自动化验证与快照观测区（零侵入测试邮箱） */
-__attribute__((used)) volatile uint32_t g_hil_cmd = 0U;
-__attribute__((used)) volatile uint32_t g_hil_beep_cnt_snap = 0U;
-__attribute__((used)) volatile uint8_t  g_hil_beep_playing_snap = 0U;
-__attribute__((used)) volatile uint8_t  g_unpriv_tamper_req = 0U;
-__attribute__((used)) volatile uint32_t g_touch_i2c_polls = 0U;
-__attribute__((used)) volatile uint32_t g_perf_touch_scan_cy = 0U;
+/* 硬件在环 (HIL) 自动化验证与快照观测区（零侵入测试邮箱，全迁 CCMRAM） */
+APP_CCM_BSS __attribute__((used)) volatile uint32_t g_hil_cmd;
+APP_CCM_BSS __attribute__((used)) volatile uint32_t g_hil_beep_cnt_snap;
+APP_CCM_BSS __attribute__((used)) volatile uint8_t  g_hil_beep_playing_snap;
+APP_CCM_BSS __attribute__((used)) volatile uint8_t  g_unpriv_tamper_req;
+APP_CCM_BSS __attribute__((used)) volatile uint32_t g_touch_i2c_polls;
+APP_CCM_BSS __attribute__((used)) volatile uint32_t g_perf_touch_scan_cy;
 APP_CCM_BSS __attribute__((used)) LabSnapshot    g_hil_lab_snap;
 APP_CCM_BSS __attribute__((used)) SafetySnapshot g_hil_sec_snap;
+APP_CCM_BSS __attribute__((used)) VaultSnapshot  g_hil_vault_snap;
 
 /* ==================== DMA2 ADC 缓冲（严禁放入 CCMRAM，必须在主 SRAM） ==================== */
 #if (APP_ENABLE_ADC_DMA == 1)
@@ -38,39 +39,39 @@ static volatile uint16_t s_adc_dma_buf[5][4];
 /* ==================== CPU 专用高频缓冲（MinSizeRel 迁入 CCMRAM 零等待访问） ==================== */
 #define UART_RX_BUF_SZ 128U
 APP_CCM_BSS static volatile uint8_t  s_uart_rx_buf[UART_RX_BUF_SZ];
-static volatile uint8_t  s_uart_rx_head = 0U;
-static volatile uint8_t  s_uart_rx_tail = 0U;
-static volatile uint32_t s_isr_uart_rx_delta = 0U;
+APP_CCM_BSS static volatile uint8_t  s_uart_rx_head;
+APP_CCM_BSS static volatile uint8_t  s_uart_rx_tail;
+APP_CCM_BSS static volatile uint32_t s_isr_uart_rx_delta;
 
-static volatile uint32_t s_isr_uart_tx_delta = 0U;
+APP_CCM_BSS static volatile uint32_t s_isr_uart_tx_delta;
 
 APP_CCM_BSS static char    s_uart_line_acc[DU_UART_LINE_LEN];
-static uint8_t s_uart_line_len = 0U;
+APP_CCM_BSS static uint8_t s_uart_line_len;
 
 /* 红外 NEC 解码暂存 */
-static volatile uint32_t s_ir_last_edge_cyccnt = 0U;
-static volatile uint32_t s_ir_shift = 0U;
-static volatile uint8_t  s_ir_bits = 0U;
-static volatile uint8_t  s_isr_ir_ready = 0U;
-static volatile uint32_t s_isr_ir_frame = 0U;
-static volatile uint8_t  s_isr_ir_cmd   = 0U;
-static volatile uint32_t s_isr_photo_delta = 0U;
+APP_CCM_BSS static volatile uint32_t s_ir_last_edge_cyccnt;
+APP_CCM_BSS static volatile uint32_t s_ir_shift;
+APP_CCM_BSS static volatile uint8_t  s_ir_bits;
+APP_CCM_BSS static volatile uint8_t  s_isr_ir_ready;
+APP_CCM_BSS static volatile uint32_t s_isr_ir_frame;
+APP_CCM_BSS static volatile uint8_t  s_isr_ir_cmd;
+APP_CCM_BSS static volatile uint32_t s_isr_photo_delta;
 
 static const uint8_t STEPPER_SEQ[8] = {
     0x01U, 0x03U, 0x02U, 0x06U, 0x04U, 0x0CU, 0x08U, 0x09U
 };
 
-static uint8_t s_k1_hist = 0U, s_k2_hist = 0U;
-static uint8_t s_k1_stable = 0U, s_k2_stable = 0U;
-static uint8_t s_estop_latched = 0U;
+APP_CCM_BSS static uint8_t s_k1_hist, s_k2_hist;
+APP_CCM_BSS static uint8_t s_k1_stable, s_k2_stable;
+APP_CCM_BSS static uint8_t s_estop_latched;
 
 #define ADC_MA_LEN 4U
 APP_CCM_BSS static uint16_t s_adc_ma_pot[ADC_MA_LEN];
 APP_CCM_BSS static uint16_t s_adc_ma_aux[ADC_MA_LEN];
 APP_CCM_BSS static uint16_t s_adc_ma_tmp[ADC_MA_LEN];
 APP_CCM_BSS static uint16_t s_adc_ma_ref[ADC_MA_LEN];
-static uint8_t  s_adc_ma_idx = 0U;
-static uint8_t  s_adc_ma_cnt = 0U;
+APP_CCM_BSS static uint8_t  s_adc_ma_idx;
+APP_CCM_BSS static uint8_t  s_adc_ma_cnt;
 
 APP_CCM_BSS static TouchState s_hw_touch_shadow;
 
@@ -189,6 +190,17 @@ static uint8_t str_starts(const char *s, const char *pfx)
     return 1U;
 }
 
+/* 共享硬件 UID 绑定挑战码生成与串口审计上报 */
+static void hw_send_challenge(void)
+{
+    uint32_t r = sec_rng_u32();
+    uint32_t chal = du_hw_crc32_uid(&r, sizeof(r));
+    char resp[32];
+    mini_snprintf(resp, sizeof(resp), "CHAL: 0x%08lX\r\n", (unsigned long)chal);
+    du_uart_enqueue_tx(resp);
+    du_uart_log("SEC: ", resp);
+}
+
 static void handle_uart_command(const char *cmd)
 {
     du_uart_log("RX: ", cmd);
@@ -200,61 +212,87 @@ static void handle_uart_command(const char *cmd)
 
 #if (APP_ENABLE_UART_AUTH == 1)
     if (str_starts(cmd, "AUTH ")) {
-        if ((int32_t)(locked_until - now) > 0) {
-            du_uart_enqueue_tx("ERR: AUTH LOCKED (RATE LIMIT)\r\n");
-            return;
-        }
-        if (sec_const_time_pin_eq(cmd + 5, APP_UART_AUTH_PIN, 4U)) {
-            du_write_uart_auth(1U, 0U, 0U);
+        VaultVerifyRes vr = du_vault_verify_pin(cmd + 5, now);
+        if (vr == VAULT_RES_OK) {
             du_uart_enqueue_tx("OK: AUTH UNLOCKED\r\n");
-            du_uart_log("SEC: ", "UART Auth OK");
-            du_req_beep_sound(BEEP_SND_TURN_ON);
+        } else if (vr == VAULT_RES_LOCKED) {
+            VaultSnapshot vs;
+            du_get_vault_snapshot(&vs);
+            du_uart_enqueue_tx((vs.fails >= APP_UART_AUTH_MAX_FAIL)
+                               ? "ALERT: AUTH LOCKED 30S!\r\n"
+                               : "ERR: AUTH LOCKED (RATE LIMIT)\r\n");
+        } else if (vr == VAULT_RES_SEC_LOCKED) {
+            du_uart_enqueue_tx("DENIED: SEC LOCKED (CRC TAMPER)\r\n");
         } else {
-            auth_fails++;
-            uint32_t lock_end = (auth_fails >= APP_UART_AUTH_MAX_FAIL) ? (now + APP_UART_LOCKOUT_MS) : 0U;
-            du_write_uart_auth(0U, auth_fails, lock_end);
-            du_uart_enqueue_tx(lock_end ? "ALERT: AUTH LOCKED 30S!\r\n" : "ERR: BAD PIN\r\n");
-            du_uart_log("SEC: ", lock_end ? "UART Locked 30s!" : "Bad Auth PIN");
-            du_req_beep_sound(BEEP_SND_ALARM);
+            du_uart_enqueue_tx("ERR: BAD PIN\r\n");
         }
         return;
     }
 #endif
 
     if (str_eq_ci(cmd, "CHALLENGE")) {
-        uint32_t r = sec_rng_u32();
-        uint32_t chal = du_hw_crc32_uid(&r, sizeof(r));
-        char resp[32];
-        mini_snprintf(resp, sizeof(resp), "CHAL: 0x%08lX\r\n", (unsigned long)chal);
-        du_uart_enqueue_tx(resp);
-        du_uart_log("SEC: ", resp);
-    } else if (str_eq_ci(cmd, "LED R") || str_eq_ci(cmd, "r")) {
+        hw_send_challenge();
+    } else if (str_eq_ci(cmd, "LOCK")) {
+        du_vault_lock(0U);
+        du_uart_enqueue_tx("OK: VAULT LOCKED\r\n");
+    } else if (str_eq_ci(cmd, "OPEN")) {
+        VaultSnapshot vs_o;
+        du_get_vault_snapshot(&vs_o);
+        if (!auth_ok) {
+            du_uart_enqueue_tx("DENIED: SEND 'AUTH <PIN>' FIRST\r\n");
+        } else if (vs_o.state == VAULT_LOCKOUT || du_read_sec_mode() == SEC_MODE_LOCKED) {
+            du_uart_enqueue_tx("DENIED: LOCKOUT OR SEC LOCKED\r\n");
+        } else {
+            du_vault_extend_unlock(now);
+            du_write_servo_angle(90U);
+            du_write_relay(1U);
+            du_seg_set_text_priv("OPEN-30S");
+            du_uart_enqueue_tx("OK: VAULT OPEN\r\n");
+        }
+    } else if (str_starts(cmd, "PASSWD ")) {
+        /* 格式: PASSWD <OLD4> <NEW4> */
+        if (cmd[7] && cmd[8] && cmd[9] && cmd[10] && cmd[11] == ' ' &&
+            cmd[12] && cmd[13] && cmd[14] && cmd[15] && cmd[16] == '\0') {
+            char old4[5] = { cmd[7], cmd[8], cmd[9], cmd[10], '\0' };
+            char new4[5] = { cmd[12], cmd[13], cmd[14], cmd[15], '\0' };
+            VaultChangeRes cr = du_vault_change_pin(old4, new4, now);
+            for (int i = 0; i < 4; ++i) { old4[i] = '\0'; new4[i] = '\0'; }
+            if (cr == VAULT_CHG_OK)          du_uart_enqueue_tx("OK: PIN CHANGED\r\n");
+            else if (cr == VAULT_CHG_DENIED) du_uart_enqueue_tx("DENIED: UNLOCK FIRST\r\n");
+            else if (cr == VAULT_CHG_WEAK)   du_uart_enqueue_tx("ERR: WEAK PIN\r\n");
+            else                             du_uart_enqueue_tx("ERR: BAD OLD PIN\r\n");
+        } else {
+            du_uart_enqueue_tx("ERR: USAGE PASSWD OLD4 NEW4\r\n");
+        }
+    } else if (str_eq_ci(cmd, "LED R") || str_eq_ci(cmd, "r") ||
+               str_eq_ci(cmd, "LED G") || str_eq_ci(cmd, "g") ||
+               str_eq_ci(cmd, "LED B") || str_eq_ci(cmd, "b") ||
+               str_eq_ci(cmd, "LED OFF") || str_eq_ci(cmd, "off")) {
+        char c = cmd[cmd[0] == 'L' || cmd[0] == 'l' ? 4 : 0];
+        if (c >= 'a' && c <= 'z') c = (char)(c - ('a' - 'A'));
         du_write_led_mode(LED_MODE_MANUAL);
-        du_write_led_rgb(1U, 0U, 0U);
-        du_uart_enqueue_tx("OK: LED RED\r\n");
-    } else if (str_eq_ci(cmd, "LED G") || str_eq_ci(cmd, "g")) {
-        du_write_led_mode(LED_MODE_MANUAL);
-        du_write_led_rgb(0U, 1U, 0U);
-        du_uart_enqueue_tx("OK: LED GREEN\r\n");
-    } else if (str_eq_ci(cmd, "LED B") || str_eq_ci(cmd, "b")) {
-        du_write_led_mode(LED_MODE_MANUAL);
-        du_write_led_rgb(0U, 0U, 1U);
-        du_uart_enqueue_tx("OK: LED BLUE\r\n");
-    } else if (str_eq_ci(cmd, "LED OFF") || str_eq_ci(cmd, "off")) {
-        du_write_led_mode(LED_MODE_MANUAL);
-        du_write_led_rgb(0U, 0U, 0U);
-        du_uart_enqueue_tx("OK: LED OFF\r\n");
+        du_write_led_rgb(c == 'R', c == 'G', c == 'B');
+        du_uart_enqueue_tx((c == 'R') ? "OK: LED RED\r\n"
+                         : (c == 'G') ? "OK: LED GREEN\r\n"
+                         : (c == 'B') ? "OK: LED BLUE\r\n"
+                                      : "OK: LED OFF\r\n");
     } else if (str_eq_ci(cmd, "BEEP")) {
         rtos_sem_post(&g_sem_beep);
         du_uart_enqueue_tx("OK: BEEP POSTED\r\n");
     } else if (str_eq_ci(cmd, "STATUS")) {
         LabSnapshot ls;
         SafetySnapshot ss;
+        VaultSnapshot vs;
         du_get_lab_snapshot(&ls);
         du_get_safety_snapshot(&ss);
-        char resp[128];
+        du_get_vault_snapshot(&vs);
+        const char *vstr = (vs.state == VAULT_UNLOCKED) ? "OPEN"
+                         : (vs.state == VAULT_LOCKOUT)  ? "LOUT"
+                         : (vs.state == VAULT_ALARM)    ? "ALRM" : "LOCK";
+        char resp[144];
         mini_snprintf(resp, sizeof(resp),
-                      "F407: POT=%umV T=%d.%dC CPU=%u%% BOOT=%s TMR_FIX=%lu REG_FIX=%lu\r\n",
+                      "F407: VLT=%s POT=%umV T=%d.%dC CPU=%u%% BOOT=%s TMR_FIX=%lu REG_FIX=%lu\r\n",
+                      vstr,
                       (unsigned)ls.pot_mv, ls.temp_x10_c / 10,
                       (ls.temp_x10_c >= 0 ? ls.temp_x10_c : -ls.temp_x10_c) % 10,
                       (unsigned)g_rtos_cpu_usage_pct,
@@ -277,10 +315,8 @@ static void handle_uart_command(const char *cmd)
             safety_inject_reg_tamper();
             du_uart_enqueue_tx("OK: FAULT INJECTED\r\n");
         } else {
-            du_write_sec_mode(SEC_MODE_NORMAL);
-            du_write_beep_mode(BEEP_MODE_OFF);
-            du_req_beep_stop();
-            du_uart_enqueue_tx("OK: SEC NORMAL\r\n");
+            du_vault_reset_alarm_demo();
+            du_uart_enqueue_tx("OK: SEC NORMAL & LOCKED\r\n");
         }
     } else {
         du_uart_enqueue_tx("ECHO: ");
@@ -559,18 +595,105 @@ __attribute__((used)) void EXTI9_5_IRQHandler(void)
     }
 }
 
+/* 高安全电子密码控制器周期闭环状态机（特权态，每 5 ms 由 hw_io_sync_step 调用） */
+static void hw_vault_logic_step(uint32_t now_t, uint8_t photo_blk)
+{
+    APP_CCM_BSS static uint16_t s_last_shown_sec;
+    APP_CCM_BSS static uint8_t  s_sec_shown_valid;
+    APP_CCM_BSS static uint32_t s_last_lout_save_ms;
+
+    VaultSnapshot vs;
+    LabSnapshot ls;
+    du_get_vault_snapshot(&vs);
+    du_get_lab_snapshot(&ls);
+
+    /* 1. 安全异常 (Flash CRC 篡改等) 强制锁死为告警态 */
+    if (du_read_sec_mode() == SEC_MODE_LOCKED && vs.state != VAULT_ALARM) {
+        du_vault_lock(VAULT_TAMP_SEC);
+        du_uart_log("ALM: ", "SEC LOCKED (CRC)");
+        return;
+    }
+
+    /* 2. 错密限速锁定倒计时（每秒刷新持久区以防掉电/软复位绕过） */
+    if (vs.state == VAULT_LOCKOUT) {
+        if (vs.lockout_rem_s == 0U) {
+            du_vault_clear_lockout_hil();
+            du_seg_set_text_priv("LOCK----");
+            du_uart_log("VLT: ", "LOCKOUT END");
+            s_sec_shown_valid = 0U;
+        } else {
+            if (!s_sec_shown_valid || vs.lockout_rem_s != s_last_shown_sec) {
+                char seg[9];
+                mini_snprintf(seg, sizeof(seg), "ERR--%02uS", (unsigned)(vs.lockout_rem_s % 100U));
+                du_seg_set_text_priv(seg);
+                s_last_shown_sec  = vs.lockout_rem_s;
+                s_sec_shown_valid = 1U;
+            }
+            if ((uint32_t)(now_t - s_last_lout_save_ms) >= 1000U) {
+                s_last_lout_save_ms = now_t;
+                du_persist_save_now();
+            }
+        }
+        return;
+    }
+
+    /* 3. 开锁态：超时自动回锁 + 温度联锁自动散热风机 */
+    if (vs.state == VAULT_UNLOCKED) {
+        if (vs.unlock_rem_s == 0U) {
+            du_vault_lock(0U);
+            du_uart_log("VLT: ", "AUTO RELOCK");
+            s_sec_shown_valid = 0U;
+            return;
+        }
+        if (!s_sec_shown_valid || vs.unlock_rem_s != s_last_shown_sec) {
+            char seg[9];
+            mini_snprintf(seg, sizeof(seg), "OPEN-%02uS", (unsigned)(vs.unlock_rem_s % 100U));
+            du_seg_set_text_priv(seg);
+            s_last_shown_sec  = vs.unlock_rem_s;
+            s_sec_shown_valid = 1U;
+        }
+        if (vs.cfg_flags & VAULT_CFG_AUTO_FAN) {
+            if (ls.temp_x10_c >= vs.temp_thr_x10) {
+                int32_t diff = (int32_t)ls.temp_x10_c - (int32_t)vs.temp_thr_x10;
+                uint8_t duty = (uint8_t)(40 + (diff * 6) / 10);
+                if (duty > 100U) duty = 100U;
+                du_write_dc_motor(1U, 0U, duty);
+            } else if (ls.temp_x10_c <= (int16_t)(vs.temp_thr_x10 - 20)) {
+                if (ls.dc_run) du_write_dc_motor(0U, 0U, ls.dc_duty);
+            }
+        }
+        return;
+    }
+
+    s_sec_shown_valid = 0U;
+
+    /* 4. 布防锁定态：门磁防撬 / 光敏开盖防拆 / 危险高温热攻击监测 */
+    if (vs.state == VAULT_LOCKED) {
+        if ((vs.cfg_flags & VAULT_CFG_DOOR_TAMP) && photo_blk) {
+            du_vault_lock(VAULT_TAMP_DOOR);
+            du_uart_log("ALM: ", "DOOR TAMPER!");
+        } else if ((vs.cfg_flags & VAULT_CFG_LIGHT_TAMP) && ls.aux_mv < 1200U) {
+            du_vault_lock(VAULT_TAMP_LIGHT);
+            du_uart_log("ALM: ", "LIGHT TAMPER!");
+        } else if (ls.temp_x10_c >= (int16_t)(vs.temp_thr_x10 + 100)) {
+            du_vault_lock(VAULT_TAMP_TEMP);
+            du_uart_log("ALM: ", "OVER-TEMP LOCK!");
+        }
+    }
+}
+
 /* ==================== 唯一集中硬件 I/O 同步入口（唯一特权硬件边界，含四阶段 CFI 校验） ==================== */
 void hw_io_sync_step(void)
 {
-    static uint32_t s_adc_div = 0U;
-    static uint32_t s_last_touch_poll_ms = 0U;
-    static uint32_t s_last_touch_active_ms = 0U;
-    static uint32_t s_last_ui_activity_ms = 0U;
-    static uint8_t  s_activity_inited = 0U;
-    static uint8_t  s_pg8_idle = 0U;
-    static uint8_t  s_pg8_inited = 0U;
-    static uint8_t  s_photo_hist = 0U;
-    static uint8_t  s_photo_stable = 0U;
+    APP_CCM_BSS static uint32_t s_adc_div;
+    APP_CCM_BSS static uint32_t s_last_touch_poll_ms;
+    APP_CCM_BSS static uint32_t s_last_touch_active_ms;
+    APP_CCM_BSS static uint32_t s_last_ui_activity_ms;
+    APP_CCM_BSS static uint8_t  s_activity_inited;
+    APP_CCM_BSS static uint8_t  s_pg8_idle;
+    APP_CCM_BSS static uint8_t  s_pg8_inited;
+    APP_CCM_BSS static uint8_t  s_photo_hist;
+    APP_CCM_BSS static uint8_t  s_photo_stable;
 
     CfiContext cfi;
     cfi_begin(&cfi, 0x13572468UL);
@@ -599,8 +722,21 @@ void hw_io_sync_step(void)
     s_k2_stable = next_k2;
 
     du_update_keys_hw(s_k1_stable, s_k2_stable, k1_rise, k2_rise, s_photo_stable);
-    if (k1_rise) rtos_sem_post(&g_sem_led);
-    if (k2_rise) periph_beep_pulse(60U);
+    if (k1_rise) {
+        VaultSnapshot vs_k;
+        du_get_vault_snapshot(&vs_k);
+        if (vs_k.state == VAULT_UNLOCKED) {
+            du_vault_lock(0U);
+            du_uart_log("KEY: ", "K1 MANUAL LOCK");
+        } else {
+            rtos_sem_post(&g_sem_led);
+        }
+    }
+    if (k2_rise) {
+        du_write_beep_mode(BEEP_MODE_OFF);
+        du_req_beep_stop();
+        periph_beep_pulse(60U);
+    }
 
     if (s_k1_stable && s_k2_stable) {
         if (!s_estop_latched) {
@@ -627,6 +763,12 @@ void hw_io_sync_step(void)
         s_isr_ir_ready = 0U;
         __asm volatile ("cpsie i" ::: "memory");
         du_record_ir_frame(fr, cm);
+        VaultSnapshot vs_ir;
+        du_get_vault_snapshot(&vs_ir);
+        if (vs_ir.state == VAULT_UNLOCKED) {
+            du_vault_lock(0U);
+            du_uart_log("IR: ", "REMOTE LOCK");
+        }
     }
 
     hw_uart_rx_poll();
@@ -699,7 +841,13 @@ void hw_io_sync_step(void)
         (void)safety_wdt_trigger_test(2U);
     } else if (sys_act == DU_ACT_RNG_SAMPLE) {
         (void)sec_rng_u32();
+    } else if (sys_act == DU_ACT_FLASH_TAMPER) {
+        safety_flash_crc_inject_tamper();
+    } else if (sys_act == DU_ACT_CHALLENGE) {
+        hw_send_challenge();
     }
+
+    hw_vault_logic_step(now_t, s_photo_stable);
 
     sec_dummy_ops();
     if ((s_adc_div & 0x1FU) == 0U) {
@@ -825,7 +973,7 @@ void hw_io_sync_step(void)
 
     uint8_t stack_ok = safety_check_stacks();
     int32_t hung_task = rtos_check_tasks_alive(millis());
-    static uint8_t s_hung_latched = 0U;
+    APP_CCM_BSS static uint8_t s_hung_latched;
     if (hung_task >= 0 && !s_hung_latched) {
         s_hung_latched = 1U;
         safety_hardware_failsafe_cutoff();
@@ -847,63 +995,109 @@ void hw_io_sync_step(void)
     /* 更新只读调试快照并处理 HIL 自动化测试邮箱 */
     du_get_lab_snapshot(&g_hil_lab_snap);
     du_get_safety_snapshot(&g_hil_sec_snap);
+    du_get_vault_snapshot(&g_hil_vault_snap);
     g_hil_beep_cnt_snap     = Beep_GetPlayCount();
     g_hil_beep_playing_snap = Beep_IsPlaying();
 
     if (g_hil_cmd != 0U) {
         uint32_t cmd = g_hil_cmd;
         g_hil_cmd = 0U;
-        if (cmd == 1U) {
-            du_test_inject_tmr_bitflip();
-        } else if (cmd == 2U) {
-            safety_inject_reg_tamper();
-        } else if (cmd == 3U) {
+        switch (cmd) {
+            case 1U:  du_test_inject_tmr_bitflip(); break;
+            case 2U:  safety_inject_reg_tamper(); break;
+            case 3U:
 #if (APP_MUTE_BUZZER_HW == 0)
-            du_req_beep_sound(BEEP_SND_LIFE_RESET);
+                du_req_beep_sound(BEEP_SND_LIFE_RESET);
 #endif
-            du_uart_enqueue_tx("HIL_TXEIE_OK\r\n");
-            hw_uart_tx_flush();
-        } else if (cmd == 4U) {
-            du_write_servo_angle(135U);
-            du_write_led_period_ms(600U);
-            du_persist_save_now();
-            nvic_system_reset();
-        } else if (cmd == 5U) {
-            du_write_dc_motor(1U, 0U, 70U);
-            (void)safety_wdt_trigger_test(1U);
-        } else if (cmd == 6U) {
-            volatile uint32_t *null_ptr = (volatile uint32_t *)0x00000000UL;
-            *null_ptr = 0xDEADBEEFUL;
-        } else if (cmd == 7U) {
-            handle_uart_command("CHALLENGE");
-            handle_uart_command("AUTH 1111");
-            handle_uart_command("AUTH 2222");
-            handle_uart_command("AUTH 3333");
-            handle_uart_command("RESET");
-            handle_uart_command("AUTH 4070");
-        } else if (cmd == 8U) {
-            du_write_dc_motor(1U, 0U, 55U);
-            (void)safety_wdt_trigger_test(2U);
-        } else if (cmd == 9U) {
-            g_unpriv_tamper_req = 1U;
-        } else if (cmd == 10U) {
-            g_unpriv_tamper_req = 2U; /* Test H1: write .kpriv TCB */
-        } else if (cmd == 11U) {
-            g_unpriv_tamper_req = 3U; /* Test H2: SVC confused deputy */
-        } else if (cmd == 12U) {
-            g_unpriv_tamper_req = 4U; /* Test H3: stack guard Region 7 */
-        } else if (cmd == 13U) {
-            g_unpriv_tamper_req = 5U; /* Test H4: Task_UI hang -> Task WDG */
-        } else if (cmd == 14U) {
-            safety_flash_crc_inject_tamper();
-        } else if (cmd == 15U) {
-            du_write_stepper_dir(STEPPER_CW);
-        } else if (cmd == 16U) {
-            du_write_stepper_dir(STEPPER_STOP);
-        } else if (cmd == 17U) {
-            /* Test D2: 模拟 30s 无操作立即触发背光自动调暗至 25% */
-            s_last_ui_activity_ms = millis() - 31000U;
-            lcd_set_backlight_pct(25U);
+                du_uart_enqueue_tx("HIL_TXEIE_OK\r\n");
+                hw_uart_tx_flush();
+                break;
+            case 4U:
+                du_write_servo_angle(135U);
+                du_write_led_period_ms(600U);
+                du_persist_save_now();
+                nvic_system_reset();
+                break;
+            case 5U:
+                du_write_dc_motor(1U, 0U, 70U);
+                (void)safety_wdt_trigger_test(1U);
+                break;
+            case 6U:
+                *(volatile uint32_t *)0x00000000UL = 0xDEADBEEFUL;
+                break;
+            case 7U:
+                handle_uart_command("CHALLENGE");
+                handle_uart_command("AUTH 1111");
+                handle_uart_command("AUTH 2222");
+                handle_uart_command("AUTH 3333");
+                handle_uart_command("RESET");
+                handle_uart_command("AUTH 4070");
+                break;
+            case 8U:
+                du_write_dc_motor(1U, 0U, 55U);
+                (void)safety_wdt_trigger_test(2U);
+                break;
+            case 9U:  g_unpriv_tamper_req = 1U; break;
+            case 10U: g_unpriv_tamper_req = 2U; break; /* Test H1: write .kpriv TCB */
+            case 11U: g_unpriv_tamper_req = 3U; break; /* Test H2: SVC confused deputy */
+            case 12U: g_unpriv_tamper_req = 4U; break; /* Test H3: stack guard Region 7 */
+            case 13U: g_unpriv_tamper_req = 5U; break; /* Test H4: Task_UI hang -> Task WDG */
+            case 14U: safety_flash_crc_inject_tamper(); break;
+            case 15U: du_write_stepper_dir(STEPPER_CW); break;
+            case 16U: du_write_stepper_dir(STEPPER_STOP); break;
+            case 17U:
+                /* Test D2: 模拟 30s 无操作立即触发背光自动调暗至 25% */
+                s_last_ui_activity_ms = millis() - 31000U;
+                lcd_set_backlight_pct(25U);
+                break;
+            case 18U:
+                /* Vault HIL 1: 连续提交 3 次错误 PIN 触发 VAULT_LOCKOUT */
+                du_vault_clear_lockout_hil();
+                for (int i = 0; i < 3; ++i) (void)du_vault_verify_pin("1234", millis());
+                break;
+            case 19U:
+                /* Vault HIL 2: 立即落盘并软复位，验证不绕过 VAULT_LOCKOUT */
+                du_persist_save_now();
+                nvic_system_reset();
+                break;
+            case 20U:
+                /* Vault HIL 3: 清除测试锁定并提交默认 PIN "4070" 开锁 */
+                du_vault_clear_lockout_hil();
+                (void)du_vault_verify_pin("4070", millis());
+                break;
+            case 21U: {
+                /* Vault HIL 4: 改密闭环 (4070->2580->核验旧失败新成功->改回4070) */
+                du_vault_clear_lockout_hil();
+                (void)du_vault_verify_pin("4070", millis());
+                VaultChangeRes r1 = du_vault_change_pin("4070", "2580", millis());
+                du_vault_lock(0U);
+                VaultVerifyRes r_old = du_vault_verify_pin("4070", millis());
+                VaultVerifyRes r_new = du_vault_verify_pin("2580", millis());
+                VaultChangeRes r_bk  = du_vault_change_pin("2580", "4070", millis());
+                du_uart_log("HIL21:", (r1 == VAULT_CHG_OK && r_old == VAULT_RES_BAD_PIN &&
+                                       r_new == VAULT_RES_OK && r_bk == VAULT_CHG_OK) ? "PASS" : "FAIL");
+                du_mark_ui_dirty(DU_DOM_VAULT);
+                break;
+            }
+            case 22U:
+                /* Vault HIL 5: 落锁并触发门磁防拆告警切断 */
+                du_vault_clear_lockout_hil();
+                du_vault_lock(0U);
+                du_vault_trigger_tamper(VAULT_TAMP_DOOR);
+                break;
+            case 23U:
+                /* Vault HIL 6: 触发非特权 Task_UI 真实路径测试 (4070 开锁 + 审计日志 + 挑战码) */
+                g_unpriv_tamper_req = 6U;
+                break;
+            case 24U:
+                /* Vault HIL 7 (红队防绕过): 3次错密锁定 -> 调 LOCK 企图绕过 -> 提交 4070 仍须拒止 */
+                du_vault_clear_lockout_hil();
+                for (int i = 0; i < 3; ++i) (void)du_vault_verify_pin("1234", millis());
+                du_vault_lock(0U);
+                (void)du_vault_verify_pin("4070", millis());
+                break;
+            default:
+                break;
         }
     }
 }
@@ -929,16 +1123,6 @@ void periph_ir_sim_code(uint8_t cmd)
 {
     uint32_t frame = 0x00FFUL | ((uint32_t)cmd << 16) | ((uint32_t)(uint8_t)(~cmd) << 24);
     du_record_ir_frame(frame, cmd);
-}
-
-void periph_photo_sim_trigger(void)
-{
-    du_inc_photo_cnt();
-}
-
-uint32_t periph_stopwatch_ms(void)
-{
-    return du_calc_stopwatch_ms(millis());
 }
 
 void periph_labs_init(void)

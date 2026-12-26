@@ -32,10 +32,15 @@
 #define UI_BG             COLOR_BLACK            /* 纯黑背景（降低 IPS 漏光灰雾感） */
 #define UI_TOPBAR         RGB565(8,   12,  20)   /* 顶部状态栏底色 */
 #define UI_CARD           RGB565(10,  15,  24)   /* 卡片底色 */
-#define UI_CARD_ACTIVE    RGB565(24,  38,  62)   /* 按钮/高亮底色 */
-#define UI_BORDER         RGB565(104, 140, 196)  /* 卡片/按钮边框色 */
+#define UI_CARD_ACTIVE    RGB565(20,  32,  52)   /* 按钮/高亮底色（降亮度抑横向串扰） */
+#define UI_BORDER         RGB565(72,  104, 152)  /* 卡片/按钮边框色 */
 #define UI_TEXT           COLOR_WHITE            /* 主文本纯白色 */
-#define UI_MUTED          RGB565(184, 202, 228)  /* 辅助弱化文本色 */
+#define UI_MUTED          RGB565(172, 190, 216)  /* 辅助弱化文本色 */
+#define UI_FILL_BLUE      RGB565(16,  62,  118)  /* 深饱和蓝底（大色块防横向串扰） */
+#define UI_FILL_GREEN     RGB565(14,  96,  48)   /* 深饱和绿底 */
+#define UI_FILL_AMBER     RGB565(128, 76,  12)   /* 深饱和琥珀底 */
+#define UI_FILL_RED       RGB565(138, 26,  26)   /* 深饱和红底 */
+#define UI_FILL_TEAL      RGB565(12,  88,  86)   /* 深饱和青绿底 */
 #define UI_ACCENT_BLUE    RGB565(56,  189, 248)  /* 天蓝强调色 */
 #define UI_ACCENT_GREEN   RGB565(34,  197, 94)   /* 翠绿强调色 */
 #define UI_ACCENT_AMBER   RGB565(251, 191, 36)   /* 琥珀强调色 */
@@ -46,8 +51,6 @@
 
 /* 屏 ID 探测结果与运行态背光/扫描模式观测变量 */
 extern volatile uint16_t g_lcd_id;        /* 探测到的驱动芯片 ID (实板为 0x9806) */
-extern volatile uint32_t g_lcd_id_raw_d3; /* 0xD3 原始 4 字节读数 */
-extern volatile uint32_t g_lcd_id_raw_04; /* 0x04 RDDID 原始 4 字节读数 */
 extern uint8_t g_lcd_scan_mode;           /* 当前 MADCTL 扫描方向（锁定 5） */
 extern volatile uint8_t g_lcd_bl_pct;     /* 当前背光 PWM 占空比 (0..100%) */
 
@@ -65,13 +68,10 @@ void lcd_draw_rect(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t color); 
 
 /* UTF-8 中英文点阵文字渲染（ASCII 支持 scale 1..2，汉字固定 16x16 scale=1） */
 int32_t lcd_text_width(const char *utf8, uint8_t scale);
-void lcd_draw_text(int32_t x, int32_t y, const char *utf8, uint16_t fg, uint16_t bg, uint8_t scale, uint8_t opaque);
-void lcd_draw_text_centered(int32_t x, int32_t y, int32_t w, int32_t h, const char *utf8, uint16_t fg, uint16_t bg, uint8_t scale, uint8_t opaque);
+void lcd_draw_text(int32_t x, int32_t y, const char *utf8, uint16_t fg, uint16_t bg, uint8_t scale);
+void lcd_draw_text_centered(int32_t x, int32_t y, int32_t w, int32_t h, const char *utf8, uint16_t fg, uint16_t bg, uint8_t scale);
 
 /* 实验 3.9：矩形拼接七段数码管字符绘制 */
 void lcd_draw_7seg_char(int32_t x, int32_t y, int32_t w, int32_t h, char ch, uint16_t on_color, uint16_t off_color, uint16_t bg_color);
-
-/* 实验 3.12：8 色竖条彩条自检图 */
-void lcd_draw_color_bars(int32_t x, int32_t y, int32_t w, int32_t h);
 
 #endif /* LCD_ILI9806G_H */

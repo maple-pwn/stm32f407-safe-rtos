@@ -19,13 +19,13 @@
 /* RTOS 任务栈：Debug 下位于主 SRAM，MinSizeRel 下全部迁入 64KB CCMRAM 并按实测水位精准裁剪 */
 #if (APP_BUILD_DEBUG == 1)
 APP_STACK_SECTION static uint32_t s_stk_hw[384];
-APP_STACK_SECTION static uint32_t s_stk_ui[512];
+APP_STACK_SECTION static uint32_t s_stk_ui[640];
 APP_STACK_SECTION static uint32_t s_stk_led[128];
 APP_STACK_SECTION static uint32_t s_stk_beep[128];
 APP_STACK_SECTION static uint32_t s_stk_actuator[128];
 #else
-APP_STACK_SECTION static uint32_t s_stk_hw[256];
-APP_STACK_SECTION static uint32_t s_stk_ui[384];
+APP_STACK_SECTION static uint32_t s_stk_hw[368];
+APP_STACK_SECTION static uint32_t s_stk_ui[496];
 APP_STACK_SECTION static uint32_t s_stk_led[96];
 APP_STACK_SECTION static uint32_t s_stk_beep[96];
 APP_STACK_SECTION static uint32_t s_stk_actuator[96];
@@ -93,20 +93,32 @@ static void task_led_entry(void *arg)
             du_inc_led_toggle_cnt();
             rtos_delay_ms(period);
         } else {
-            rtos_delay_ms(100U);
+            /* 密码控制器状态灯语：告警/锁止=250ms红灯快闪，开锁=绿灯常亮，布防上锁=蓝灯常亮 */
+            VaultSnapshot vs;
+            du_get_vault_snapshot(&vs);
+            SecModeState sm = du_read_sec_mode();
+            if (vs.state == VAULT_ALARM || vs.state == VAULT_LOCKOUT || sm != SEC_MODE_NORMAL) {
+                step = (uint8_t)(step ^ 1U);
+                du_write_led_rgb(step, 0U, 0U);
+                rtos_delay_ms(250U);
+            } else if (vs.state == VAULT_UNLOCKED) {
+                du_write_led_rgb(0U, 1U, 0U);
+                rtos_delay_ms(120U);
+            } else {
+                du_write_led_rgb(0U, 0U, 1U);
+                rtos_delay_ms(120U);
+            }
         }
     }
 }
 
 /* 执行器任务最大周期抖动实测值 (us)，用于 HIL 验证速率单调优先级抢占效果 */
-__attribute__((used)) volatile uint32_t g_perf_act_max_jitter_us = 0U;
+APP_CCM_BSS __attribute__((used)) volatile uint32_t g_perf_act_max_jitter_us;
 
-/* Task 5 (Prio 2, 非特权态): 步进电机节拍与舵机扫摆控制任务（高于 UI 确保毫秒级低抖动） */
+/* Task 5 (Prio 2, 非特权态): 步进电机节拍控制任务（高于 UI 确保毫秒级低抖动） */
 static void task_actuator_entry(void *arg)
 {
     (void)arg;
-    int8_t sweep_dir = 3;
-    uint32_t last_sweep = 0U;
     uint32_t prev_step_cy = 0U;
     uint16_t prev_d = 0U;
     for (;;) {
@@ -125,13 +137,6 @@ static void task_actuator_entry(void *arg)
             du_advance_stepper_step();
         } else {
             prev_step_cy = 0U;
-        }
-        if (du_read_servo_sweep() && (uint32_t)(millis() - last_sweep) >= 35U) {
-            last_sweep = millis();
-            int16_t next = (int16_t)du_read_servo_angle() + sweep_dir;
-            if (next >= 180) { next = 180; sweep_dir = -3; }
-            if (next <= 0)   { next = 0;   sweep_dir = 3;  }
-            du_write_servo_angle((uint8_t)next);
         }
         uint16_t d = (sdir != STEPPER_STOP) ? du_read_stepper_delay_ms() : 25U;
         prev_d = d;

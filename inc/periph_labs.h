@@ -33,7 +33,5 @@ void periph_beep_pulse(uint16_t ms);
 void periph_uart_send_str(const char *s);
 void periph_uart_log(const char *prefix, const char *msg);
 void periph_ir_sim_code(uint8_t cmd);
-void periph_photo_sim_trigger(void);
-uint32_t periph_stopwatch_ms(void);
 
 #endif /* PERIPH_LABS_H */

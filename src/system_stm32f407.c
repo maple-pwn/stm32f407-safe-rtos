@@ -9,9 +9,9 @@
 #include "stm32f407xx_min.h"
 #include "app_conf.h"
 
-uint32_t SystemCoreClock = 16000000UL;     /* 当前 SYSCLK 频率 (Hz)，锁定 PLL 后为 168000000 */
-volatile uint32_t g_sys_ticks = 0U;        /* 1 ms 系统滴答计数（SysTick_Handler 递增） */
-volatile uint32_t g_clock_source_hse = 0U; /* 时钟源标记：1=25MHz HSE，0=16MHz HSI 回退 */
+APP_KPRIV_BSS uint32_t SystemCoreClock;              /* 当前 SYSCLK 频率 (Hz)，锁定 PLL 后为 168000000 */
+APP_KPRIV_BSS volatile uint32_t g_sys_ticks;         /* 1 ms 系统滴答计数（SysTick_Handler 递增） */
+APP_KPRIV_BSS volatile uint32_t g_clock_source_hse;  /* 时钟源标记：1=25MHz HSE，0=16MHz HSI 回退 */
 
 /* 弱符号钩子：分别由 rtos.c 与 drv_buzzer.c 覆盖实现 */
 __attribute__((weak)) void rtos_systick_hook(void) {}
@@ -28,6 +28,7 @@ __attribute__((weak)) uint8_t rtos_is_running(void) { return 0U; }
 /* 早期系统初始化：开放 CP10/CP11 硬件 FPU 访问权限并将向量表重定位至 Flash 0x08000000 */
 __attribute__((used)) void SystemInit(void)
 {
+    SystemCoreClock = 16000000UL;
     SCB->CPACR |= (0xFUL << 20);
     __asm volatile ("dsb\nisb" ::: "memory");
     SCB->VTOR = FLASH_BASE;

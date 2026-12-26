@@ -73,7 +73,7 @@ target_compile_options(${TARGET_NAME}.elf PRIVATE
     $<$<CONFIG:Debug>:-O0 -g3>
     $<$<CONFIG:Release>:-O2 -g>
     $<$<CONFIG:RelWithDebInfo>:-O2 -g>
-    $<$<CONFIG:MinSizeRel>:-Os -g -flto -flto-partition=one>
+    $<$<CONFIG:MinSizeRel>:-Oz -g -flto -flto-partition=one -fno-unwind-tables -fno-asynchronous-unwind-tables -fomit-frame-pointer>
 )
 
 # 关键约束：syscalls.c 实现 -nostdlib 下的独立 memcpy/memmove/memset/strlen
@@ -90,7 +90,7 @@ target_link_options(${TARGET_NAME}.elf PRIVATE
     -Wl,--gc-sections
     -Wl,-Map=${MAP_FILE},--cref
     -Wl,--print-memory-usage
-    $<$<CONFIG:MinSizeRel>:-flto -flto-partition=one>
+    $<$<CONFIG:MinSizeRel>:-Oz -flto -flto-partition=one>
 )
 
 # 仅链接 libgcc 以提供 64 位整数除模等 Cortex-M 底层辅助例程

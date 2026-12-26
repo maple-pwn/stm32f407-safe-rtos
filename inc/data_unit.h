@@ -67,13 +67,52 @@ typedef enum {
     DU_ACT_REG_TAMPER    = 2U,
     DU_ACT_WDT_IWDG_TEST = 3U,
     DU_ACT_WDT_WWDG_TEST = 4U,
-    DU_ACT_RNG_SAMPLE    = 5U
+    DU_ACT_RNG_SAMPLE    = 5U,
+    DU_ACT_FLASH_TAMPER  = 6U,
+    DU_ACT_CHALLENGE     = 7U
 } DuSysAction;
 
+/* 高汉明距离电子密码控制器状态（成对汉明距离 >= 8 bit，防单指令 Glitch 跳锁） */
+typedef enum {
+    VAULT_LOCKED   = 0x55AAU, /* 已上锁布防（默认上电安全态） */
+    VAULT_UNLOCKED = 0xAA55U, /* 已鉴权开锁（限时自动回锁） */
+    VAULT_LOCKOUT  = 0x33CCU, /* 连续错密 3 次限速锁定 30 s（跨热复位保锁） */
+    VAULT_ALARM    = 0xCC33U  /* 防拆/入侵/超温/急停/篡改告警锁闭 */
+} VaultState;
+
+typedef enum {
+    VAULT_RES_BAD_PIN    = 0U,
+    VAULT_RES_OK         = 1U,
+    VAULT_RES_LOCKED     = 2U,
+    VAULT_RES_SEC_LOCKED = 3U
+} VaultVerifyRes;
+
+typedef enum {
+    VAULT_CHG_FAIL   = 0U,
+    VAULT_CHG_OK     = 1U,
+    VAULT_CHG_WEAK   = 2U,
+    VAULT_CHG_DENIED = 3U
+} VaultChangeRes;
+
+enum {
+    VAULT_TAMP_DOOR  = (1U << 0), /* 门磁/光电撬门 */
+    VAULT_TAMP_LIGHT = (1U << 1), /* 开盖见光防拆 */
+    VAULT_TAMP_TEMP  = (1U << 2), /* 危险高温热攻击 */
+    VAULT_TAMP_ESTOP = (1U << 3), /* 急停锁闭 */
+    VAULT_TAMP_SEC   = (1U << 4)  /* 安全异常/Flash 篡改锁死 */
+};
+
+enum {
+    VAULT_CFG_RAND_PAD   = (1U << 0), /* 随机动态数字键盘布局防肩窥 */
+    VAULT_CFG_LIGHT_TAMP = (1U << 1), /* 启用光敏开盖防拆 */
+    VAULT_CFG_DOOR_TAMP  = (1U << 2), /* 启用光电门磁防拆 */
+    VAULT_CFG_AUTO_FAN   = (1U << 3)  /* 开锁态高温自动启直流散热风机 */
+};
+
 #define DU_UART_LOG_LINES  7U
-#define DU_UART_LINE_LEN   44U
-#define DU_ADC_WAVE_LEN    120U
-#define DU_UART_TX_Q_CAP   512U
+#define DU_UART_LINE_LEN   38U
+#define DU_ADC_WAVE_LEN    80U
+#define DU_UART_TX_Q_CAP   256U
 
 /* ==================== UI 脏位域掩码与三异构掩码 TMR 索引 ==================== */
 typedef enum {
@@ -85,12 +124,13 @@ typedef enum {
     DU_DOM_ADC    = 5U,
     DU_DOM_SEC    = 6U,
     DU_DOM_TOPBAR = 7U,
+    DU_DOM_VAULT  = 8U,
     DU_DOM_NONE   = 31U
 } DuDirtyDomain;
 
 #define DU_DOM_BIT(d) (1UL << (uint32_t)(d))
 
-/* 70 项受保护数据单元索引（与 data_unit.c 中 DU_TMR_DESC[70] 一一对应） */
+/* 74 项受保护数据单元索引（与 data_unit.c 中 DU_TMR_DESC[74] 一一对应） */
 typedef enum {
     DU_TMR_LED_MODE = 0U,         /* RGB 工作模式 (LedMode) */
     DU_TMR_LED_R,                 /* 手动红灯开关 */
@@ -108,7 +148,6 @@ typedef enum {
     DU_TMR_DC_DUTY,               /* 直流电机占空比 (0..100%) */
 
     DU_TMR_SERVO_ANGLE,           /* 舵机目标角度 (0..180 度) */
-    DU_TMR_SERVO_SWEEP,           /* 舵机自动扫摆开关 */
 
     DU_TMR_STEPPER_DIR,           /* 步进电机方向/停止状态 */
     DU_TMR_STEPPER_PHASE,         /* 四相八拍当前相序 (0..7) */
@@ -121,10 +160,6 @@ typedef enum {
 
     DU_TMR_RELAY_ON,              /* 继电器吸合状态 (PA4) */
     DU_TMR_RELAY_CNT,             /* 继电器动作累计次数 */
-
-    DU_TMR_SW_RUNNING,            /* 秒表运行标志 */
-    DU_TMR_SW_START_MS,           /* 秒表最近启动时间戳 (ms) */
-    DU_TMR_SW_ACCUM_MS,           /* 秒表累计毫秒数 */
 
     DU_TMR_KEY1_DOWN,             /* KEY1 当前消抖电平 */
     DU_TMR_KEY2_DOWN,             /* KEY2 当前消抖电平 */
@@ -179,7 +214,17 @@ typedef enum {
     DU_TMR_LAST_FAULT_CFSR,       /* 最近一次故障 SCB->CFSR 寄存器值 */
     DU_TMR_LAST_FAULT_ADDR,       /* 最近一次故障目标地址或挂起任务 ID */
 
-    DU_TMR_COUNT                  /* TMR 条目总数 (70) */
+    /* 电子密码控制器 (VaultGuard F407) 受保护状态（共 8 项，+96 B .kpriv） */
+    DU_TMR_VAULT_STATE,           /* 高汉明距离门锁状态 (VaultState) */
+    DU_TMR_VAULT_PIN,             /* 4 字节 ASCII 小端打包 PIN（三掩码异构 TMR 加密） */
+    DU_TMR_VAULT_FAILS,           /* 当前连续输错次数 */
+    DU_TMR_VAULT_LOCKOUT_END_MS,  /* 错密锁定到期时间戳 (ms) */
+    DU_TMR_VAULT_UNLOCK_END_MS,   /* 自动回锁到期时间戳 (ms) */
+    DU_TMR_VAULT_TAMPER_FLAGS,    /* 防拆/告警原因位掩码 (VAULT_TAMP_*) */
+    DU_TMR_VAULT_TEMP_THR_X10,    /* 高温阈值 (0.1 ℃, 有符号) */
+    DU_TMR_VAULT_CFG_FLAGS,       /* 功能配置位掩码 (VAULT_CFG_*) */
+
+    DU_TMR_COUNT                  /* TMR 条目总数 (74) */
 } DuTmrId;
 
 /* 三异构掩码紧凑存储单元 (12 B, 限值与默认安全值常量驻留 Flash) */
@@ -223,26 +268,31 @@ typedef struct {
     uint8_t  led_g;
     uint8_t  led_b;
     uint16_t led_period_ms;
+    uint16_t stepper_delay_ms;
     uint8_t  dc_run;
     uint8_t  dc_dir;
-    uint32_t led_toggle_cnt;
-
     uint8_t  dc_duty;
     uint8_t  servo_angle;
-    uint8_t  servo_sweep;
     uint8_t  stepper_dir;
-    uint16_t stepper_delay_ms;
     uint8_t  relay_on;
-    uint8_t  sw_running;
+    uint8_t  vault_fails;
+    uint8_t  vault_cfg_flags;
+    uint16_t vault_state;          /* VaultState */
+    uint16_t vault_tamper_flags;   /* VAULT_TAMP_* */
+    int16_t  vault_temp_thr_x10;
+    uint16_t _pad_v;
+    uint32_t led_toggle_cnt;
     int32_t  stepper_steps;
-
     uint32_t relay_cnt;
-    uint32_t sw_accum_ms;
     uint32_t key1_cnt;
     uint32_t key2_cnt;
     uint32_t ir_rx_cnt;
     uint32_t photo_cnt;
-    char     seg_buf[12];          /* 8 位数码管内容 + 对齐填充 */
+    char     seg_buf[8];           /* 8 位数码管内容（无尾零） */
+
+    /* 电子密码控制器跨热复位持久字段（严格 4 字节对齐，防复位绕过锁止） */
+    uint32_t vault_pin_masked;     /* pin_u32 ^ dyn_mask（无明文落盘） */
+    uint32_t vault_lockout_rem_ms; /* 剩余锁止毫秒数（跨软/看门狗复位保持） */
 
     uint32_t crc32;                /* STM32 硬件 CRC32（混入 96-bit UID，覆盖之前全字节） */
 } SystemPersistData;
@@ -265,7 +315,6 @@ typedef struct {
     uint8_t    dc_duty;
 
     uint8_t    servo_angle;
-    uint8_t    servo_sweep;
 
     StepperDir stepper_dir;
     uint8_t    stepper_phase;
@@ -278,10 +327,6 @@ typedef struct {
 
     uint8_t    relay_on;
     uint32_t   relay_cnt;
-
-    uint8_t    sw_running;
-    uint32_t   sw_start_ms;
-    uint32_t   sw_accum_ms;
 
     uint8_t    key1_down;
     uint8_t    key2_down;
@@ -342,6 +387,20 @@ typedef struct {
     uint32_t        last_fault_addr;
 } SafetySnapshot;
 
+/* 电子密码控制器只读快照（严禁向 UI 暴露明文 PIN） */
+typedef struct {
+    VaultState state;
+    uint8_t    fails;
+    uint16_t   lockout_rem_s;
+    uint16_t   unlock_rem_s;
+    uint16_t   tamper_flags;
+    uint16_t   cfg_flags;
+    int16_t    temp_thr_x10;
+    uint8_t    door_blocked;
+    uint8_t    light_alert;
+    uint8_t    temp_alert;
+} VaultSnapshot;
+
 /* ==================== 基础校验接口（硬件 CRC32 + 96-bit UID 绑定） ==================== */
 uint32_t du_hw_crc32_uid(const void *data, uint32_t byte_len);
 uint32_t du_get_dyn_mask(void);
@@ -388,8 +447,6 @@ void       du_read_dc_motor(uint8_t *run, uint8_t *dir, uint8_t *duty);
 void       du_write_dc_motor(uint8_t run, uint8_t dir, uint8_t duty);
 uint8_t    du_read_servo_angle(void);
 void       du_write_servo_angle(uint8_t deg);
-uint8_t    du_read_servo_sweep(void);
-void       du_write_servo_sweep(uint8_t en);
 StepperDir du_read_stepper_dir(void);
 void       du_write_stepper_dir(StepperDir dir);
 uint16_t   du_read_stepper_delay_ms(void);
@@ -400,10 +457,7 @@ void       du_reset_stepper_steps(void);
 uint8_t    du_read_relay(void);
 void       du_write_relay(uint8_t on);
 
-/* 秒表 / 按键 / 数码管 */
-void     du_write_sw_running(uint8_t run, uint32_t now_ms);
-void     du_reset_stopwatch(uint32_t now_ms);
-uint32_t du_calc_stopwatch_ms(uint32_t now_ms);
+/* 按键 / 数码管 */
 void     du_update_keys_hw(uint8_t k1_down, uint8_t k2_down, uint8_t k1_rise, uint8_t k2_rise, uint8_t photo_blk);
 void     du_seg_push_char(char ch);
 void     du_seg_clear(void);
@@ -454,5 +508,18 @@ uint32_t du_consume_ui_dirty(uint32_t mask);
 void     du_mark_ui_dirty(uint8_t domain);
 uint32_t du_get_cyccnt(void);
 void     du_lcd_dma_fill_chunk(uint16_t color, uint32_t chunk_pixels);
+
+/* ==================== 高安全电子密码控制器 (VaultGuard F407) API ==================== */
+void           du_get_vault_snapshot(VaultSnapshot *out);
+VaultVerifyRes du_vault_verify_pin(const char *pin4, uint32_t now_ms);
+VaultChangeRes du_vault_change_pin(const char *old_pin4, const char *new_pin4, uint32_t now_ms);
+void           du_vault_lock(uint16_t tamper_reason);
+void           du_vault_extend_unlock(uint32_t now_ms);
+void           du_vault_set_cfg(uint16_t cfg_flags);
+void           du_vault_set_temp_thr(int16_t temp_thr_x10);
+void           du_vault_trigger_tamper(uint16_t tamper_reason);
+void           du_vault_reset_alarm_demo(void);
+void           du_vault_clear_lockout_hil(void);
+void           du_seg_set_text_priv(const char *txt8);
 
 #endif /* DATA_UNIT_H */

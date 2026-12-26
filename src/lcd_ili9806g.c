@@ -8,6 +8,7 @@
  *          4. 中文字模采用二分查找 + 2-bit 行模式/Top-256 字典实时无损解码。
  */
 #include "lcd_ili9806g.h"
+#include "app_conf.h"
 #include "board_batianhu_f407.h"
 #include "font_data.h"
 #include "data_unit.h"
@@ -18,13 +19,11 @@
 #define FSMC_LCD_CMD_ADDR   ((__IO uint16_t *)0x68000000UL)
 #define FSMC_LCD_DATA_ADDR  ((__IO uint16_t *)0x68000002UL)
 
-__attribute__((used)) volatile uint16_t g_lcd_id = 0U;
-volatile uint32_t g_lcd_id_raw_d3 = 0U;
-volatile uint32_t g_lcd_id_raw_04 = 0U;
-uint8_t g_lcd_scan_mode = 5U; /* Landscape 854x480 (right-side up on desk) */
-__attribute__((used)) volatile uint8_t g_lcd_bl_pct = 0U;
-static uint16_t s_win_x0 = 0xFFFFU;
-static uint16_t s_win_x1 = 0xFFFFU;
+APP_CCM_BSS __attribute__((used)) volatile uint16_t g_lcd_id;
+APP_CCM_BSS uint8_t g_lcd_scan_mode; /* Landscape 854x480 (initialized to 5 in lcd_init) */
+APP_CCM_BSS __attribute__((used)) volatile uint8_t g_lcd_bl_pct;
+APP_CCM_BSS static uint16_t s_win_x0;
+APP_CCM_BSS static uint16_t s_win_x1;
 
 static inline void lcd_wr_cmd(uint16_t cmd)
 {
@@ -137,22 +136,11 @@ static void lcd_probe_id(void)
     /* Read 0xD3 (ILI9806G returns dummy, 0x00, 0x98, 0x06) */
     lcd_wr_cmd(0xD3);
     __asm volatile("dsb" ::: "memory");
-    uint8_t d0 = lcd_probe_rd_u8();
-    uint8_t d1 = lcd_probe_rd_u8();
+    (void)lcd_probe_rd_u8();
+    (void)lcd_probe_rd_u8();
     uint8_t d2 = lcd_probe_rd_u8();
     uint8_t d3 = lcd_probe_rd_u8();
-    g_lcd_id_raw_d3 = ((uint32_t)d0 << 24) | ((uint32_t)d1 << 16) | ((uint32_t)d2 << 8) | d3;
     g_lcd_id = (uint16_t)(((uint16_t)d2 << 8) | d3);
-
-    /* Also probe standard MIPI 0x04 RDDID */
-    delay_us(5U);
-    lcd_wr_cmd(0x04);
-    __asm volatile("dsb" ::: "memory");
-    uint8_t r0 = lcd_probe_rd_u8();
-    uint8_t r1 = lcd_probe_rd_u8();
-    uint8_t r2 = lcd_probe_rd_u8();
-    uint8_t r3 = lcd_probe_rd_u8();
-    g_lcd_id_raw_04 = ((uint32_t)r0 << 24) | ((uint32_t)r1 << 16) | ((uint32_t)r2 << 8) | r3;
 
     if (g_lcd_id == 0x0000U || g_lcd_id == 0xFFFFU) {
         /* Fallback: check 0x0000..0x0002 under EXTC (ILI9806G ID1/ID2/ID3) */
@@ -180,60 +168,43 @@ static void lcd_wr_seq(uint16_t cmd, const uint8_t *data, uint8_t len)
     __asm volatile("dsb" ::: "memory");
 }
 
-/* Wildfire/Binghuo 4.5" 854x480 40-pin U1 ILI9806G 官方寄存器序列（硬件铁律，严禁改动） */
+/* Wildfire/Binghuo 4.5" 854x480 40-pin U1 ILI9806G 官方寄存器序列（字节码表驱动，内容 100% 锁定） */
 static void ili9806g_reg_config(void)
 {
-    static const uint8_t extc[]     = { 0xFF, 0x98, 0x06 };
-    static const uint8_t ba_spi[]   = { 0x60 };
-    static const uint8_t gip_bc[]   = {
-        0x03, 0x0E, 0x61, 0xFF, 0x05, 0x05, 0x1B, 0x10,
-        0x73, 0x63, 0xFF, 0xFF, 0x05, 0x05, 0x00, 0x00,
-        0xD5, 0xD0, 0x01, 0x00, 0x40
+    static const uint8_t ILI9806G_INIT_SEQ[] = {
+        0xFF,  3, 0xFF, 0x98, 0x06,
+        0xBA,  1, 0x60,
+        0xBC, 21, 0x03, 0x0E, 0x61, 0xFF, 0x05, 0x05, 0x1B, 0x10,
+                  0x73, 0x63, 0xFF, 0xFF, 0x05, 0x05, 0x00, 0x00,
+                  0xD5, 0xD0, 0x01, 0x00, 0x40,
+        0xBD,  8, 0x01, 0x23, 0x45, 0x67, 0x01, 0x23, 0x45, 0x67,
+        0xBE,  9, 0x01, 0x2D, 0xCB, 0xA2, 0x62, 0xF2, 0xE2, 0x22, 0x22,
+        0xC7,  1, 0x63,
+        0xED,  3, 0x7F, 0x0F, 0x00,
+        0xC0,  3, 0x03, 0x0B, 0x00,
+        0xFC,  1, 0x08,
+        0xDF,  6, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20,
+        0xF3,  1, 0x74,
+        0xB4,  3, 0x00, 0x00, 0x00,
+        0xF7,  1, 0x89,
+        0xB1,  3, 0x00, 0x12, 0x10,
+        0xF2,  4, 0x80, 0x5B, 0x40, 0x28,
+        0xC1,  4, 0x17, 0x7D, 0x7A, 0x20,
+        0xE0, 16, 0x00, 0x11, 0x1C, 0x0E, 0x0F, 0x0C, 0xC7, 0x06,
+                  0x06, 0x0A, 0x10, 0x12, 0x0A, 0x10, 0x02, 0x00,
+        0xE1, 16, 0x00, 0x12, 0x18, 0x0C, 0x0F, 0x0A, 0x77, 0x06,
+                  0x07, 0x0A, 0x0E, 0x0B, 0x10, 0x1D, 0x17, 0x00,
+        0x35,  1, 0x00,
+        0x3A,  1, 0x55,
+        0x00
     };
-    static const uint8_t gip_bd[]   = { 0x01, 0x23, 0x45, 0x67, 0x01, 0x23, 0x45, 0x67 };
-    static const uint8_t gip_be[]   = { 0x01, 0x2D, 0xCB, 0xA2, 0x62, 0xF2, 0xE2, 0x22, 0x22 };
-    static const uint8_t vcom_c7[]  = { 0x63 };
-    static const uint8_t volt_ed[]  = { 0x7F, 0x0F, 0x00 };
-    static const uint8_t pwr_c0[]   = { 0x03, 0x0B, 0x00 };
-    static const uint8_t lvgl_fc[]  = { 0x08 };
-    static const uint8_t eng_df[]   = { 0x00, 0x00, 0x00, 0x00, 0x00, 0x20 };
-    static const uint8_t dvdd_f3[]  = { 0x74 };
-    static const uint8_t inv_b4[]   = { 0x00, 0x00, 0x00 };
-    static const uint8_t res_f7[]   = { 0x89 };
-    static const uint8_t fps_b1[]   = { 0x00, 0x12, 0x10 };
-    static const uint8_t tim_f2[]   = { 0x80, 0x5B, 0x40, 0x28 };
-    static const uint8_t pwr_c1[]   = { 0x17, 0x7D, 0x7A, 0x20 };
-    static const uint8_t gamma_e0[] = {
-        0x00, 0x11, 0x1C, 0x0E, 0x0F, 0x0C, 0xC7, 0x06,
-        0x06, 0x0A, 0x10, 0x12, 0x0A, 0x10, 0x02, 0x00
-    };
-    static const uint8_t gamma_e1[] = {
-        0x00, 0x12, 0x18, 0x0C, 0x0F, 0x0A, 0x77, 0x06,
-        0x07, 0x0A, 0x0E, 0x0B, 0x10, 0x1D, 0x17, 0x00
-    };
-    static const uint8_t te_off[]   = { 0x00 };
-    static const uint8_t pix565[]   = { 0x55 };
-
-    lcd_wr_seq(0xFF, extc,     sizeof(extc));
-    lcd_wr_seq(0xBA, ba_spi,   sizeof(ba_spi));
-    lcd_wr_seq(0xBC, gip_bc,   sizeof(gip_bc));
-    lcd_wr_seq(0xBD, gip_bd,   sizeof(gip_bd));
-    lcd_wr_seq(0xBE, gip_be,   sizeof(gip_be));
-    lcd_wr_seq(0xC7, vcom_c7,  sizeof(vcom_c7));
-    lcd_wr_seq(0xED, volt_ed,  sizeof(volt_ed));
-    lcd_wr_seq(0xC0, pwr_c0,   sizeof(pwr_c0));
-    lcd_wr_seq(0xFC, lvgl_fc,  sizeof(lvgl_fc));
-    lcd_wr_seq(0xDF, eng_df,   sizeof(eng_df));
-    lcd_wr_seq(0xF3, dvdd_f3,  sizeof(dvdd_f3));
-    lcd_wr_seq(0xB4, inv_b4,   sizeof(inv_b4));
-    lcd_wr_seq(0xF7, res_f7,   sizeof(res_f7));
-    lcd_wr_seq(0xB1, fps_b1,   sizeof(fps_b1));
-    lcd_wr_seq(0xF2, tim_f2,   sizeof(tim_f2));
-    lcd_wr_seq(0xC1, pwr_c1,   sizeof(pwr_c1));
-    lcd_wr_seq(0xE0, gamma_e0, sizeof(gamma_e0));
-    lcd_wr_seq(0xE1, gamma_e1, sizeof(gamma_e1));
-    lcd_wr_seq(0x35, te_off,   sizeof(te_off));
-    lcd_wr_seq(0x3A, pix565,   sizeof(pix565));
+    const uint8_t *p = ILI9806G_INIT_SEQ;
+    while (*p != 0x00U) {
+        uint8_t cmd = *p++;
+        uint8_t len = *p++;
+        lcd_wr_seq(cmd, p, len);
+        p += len;
+    }
     lcd_wr_cmd(0x20U); /* Display Inversion OFF */
 
     delay_us(50U);
@@ -360,7 +331,60 @@ void lcd_draw_rect(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t color)
     lcd_fill_rect(x + w - 1, y, 1, h, color);
 }
 
-/* 二分查找 Unicode 码点并无损解压 16x16 汉字点阵 (2-bit 行模式 + Top-256 高频行字典) */
+/* 统一字库 MSB-first 内联位流读取与规范 Huffman 解码（消除 -Oz 每 bit 函数调用开销） */
+static inline __attribute__((always_inline)) uint32_t fbr_read1(uint32_t *pos)
+{
+    uint32_t p = (*pos)++;
+    return (FONT_BITSTREAM[p >> 3] >> (7U - (p & 7U))) & 1U;
+}
+
+static inline __attribute__((always_inline)) uint32_t fbr_read_bits(uint32_t *pos, uint8_t n)
+{
+    uint32_t p = *pos;
+    uint32_t v = 0U;
+    while (n--) {
+        v = (v << 1) | ((FONT_BITSTREAM[p >> 3] >> (7U - (p & 7U))) & 1U);
+        p++;
+    }
+    *pos = p;
+    return v;
+}
+
+static uint8_t fbr_huff(uint32_t *ppos)
+{
+    uint32_t pos = *ppos;
+    uint32_t code = 0U, first = 0U, idx = 0U;
+    for (uint8_t l = 0U; l < FONT_HUFF_MAX_LEN; ++l) {
+        code = (code << 1) | ((FONT_BITSTREAM[pos >> 3] >> (7U - (pos & 7U))) & 1U);
+        pos++;
+        uint32_t c = FONT_HUFF_COUNTS[l];
+        if (code < (first + c)) {
+            *ppos = pos;
+            return FONT_HUFF_SYMS[idx + (code - first)];
+        }
+        idx += c;
+        first = (first + c) << 1;
+    }
+    *ppos = pos;
+    return 0U;
+}
+
+static void decode_ascii8(uint8_t idx, uint8_t out_rows[16])
+{
+    uint32_t pos = FONT_ASCII_BLK_BITS[idx >> 3];
+    uint8_t target = (uint8_t)(idx & (FONT_BLK_STRIDE - 1U));
+    for (uint8_t g = 0U; g <= target; ++g) {
+        uint8_t prev = 0U;
+        for (uint8_t r = 0U; r < 16U; ++r) {
+            if (fbr_read1(&pos)) {
+                prev = fbr_huff(&pos);
+            }
+            if (g == target) out_rows[r] = prev;
+        }
+    }
+}
+
+/* 二分查找 Unicode 码点并无损解压 16x16 汉字点阵 */
 static uint8_t decode_zh16(uint16_t code, uint16_t out_rows[16])
 {
     int32_t lo = 0;
@@ -378,29 +402,28 @@ static uint8_t decode_zh16(uint16_t code, uint16_t out_rows[16])
     }
     if (hit < 0) return 0U;
 
-    const uint8_t *p = &FONT_ZH_STREAM[FONT_ZH_OFFS[hit]];
-    uint32_t modes = (uint32_t)p[0]
-                   | ((uint32_t)p[1] << 8)
-                   | ((uint32_t)p[2] << 16)
-                   | ((uint32_t)p[3] << 24);
-    p += 4;
-    uint16_t prev = 0U;
-    for (uint32_t r = 0U; r < 16U; ++r) {
-        uint32_t m = modes & 3U;
-        modes >>= 2;
-        uint16_t w;
-        if (m == 0U) {
-            w = 0U;
-        } else if (m == 1U) {
-            w = prev;
-        } else if (m == 2U) {
-            w = FONT_ZH_ROW_DICT[*p++];
-        } else {
-            w = (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
-            p += 2;
+    uint32_t pos = FONT_ZH_BLK_BITS[(uint32_t)hit >> 3];
+    uint8_t target = (uint8_t)((uint32_t)hit & (FONT_BLK_STRIDE - 1U));
+    for (uint8_t g = 0U; g <= target; ++g) {
+        uint8_t ph = 0U, pl = 0U;
+        for (uint8_t r = 0U; r < 16U; ++r) {
+            if (fbr_read1(&pos) == 0U) {
+                ph = fbr_huff(&pos);
+                pl = fbr_huff(&pos);
+            } else {
+                uint32_t sub = fbr_read_bits(&pos, 2U);
+                if (sub == 1U) {
+                    ph = fbr_huff(&pos);
+                } else if (sub == 2U) {
+                    uint16_t dw = FONT_ZH_ROW_DICT[fbr_read_bits(&pos, 5U)];
+                    ph = (uint8_t)(dw >> 8);
+                    pl = (uint8_t)(dw & 0xFFU);
+                } else if (sub == 3U) {
+                    pl = fbr_huff(&pos);
+                }
+            }
+            if (g == target) out_rows[r] = (uint16_t)(((uint16_t)ph << 8) | pl);
         }
-        out_rows[r] = w;
-        prev = w;
     }
     return 1U;
 }
@@ -492,9 +515,8 @@ int32_t lcd_text_width(const char *utf8, uint8_t scale)
 }
 
 void lcd_draw_text(int32_t x, int32_t y, const char *utf8,
-                   uint16_t fg, uint16_t bg, uint8_t scale, uint8_t opaque)
+                   uint16_t fg, uint16_t bg, uint8_t scale)
 {
-    (void)opaque;
     if (!utf8) return;
     if (scale == 0U) scale = 1U;
     int32_t cx = x;
@@ -503,7 +525,9 @@ void lcd_draw_text(int32_t x, int32_t y, const char *utf8,
         if (*p < 0x80U) {
             uint8_t c = *p++;
             if (c < 0x20U || c > 0x7EU) c = ' ';
-            draw_glyph_8x16(cx, y, FONT_ASCII_8X16[c - 0x20U], fg, bg, scale);
+            uint8_t ascii_rows[16];
+            decode_ascii8((uint8_t)(c - 0x20U), ascii_rows);
+            draw_glyph_8x16(cx, y, ascii_rows, fg, bg, scale);
             cx += 8 * scale;
         } else if ((*p & 0xF0U) == 0xE0U && p[1] && p[2]) {
             uint16_t cp = (uint16_t)(((uint16_t)(p[0] & 0x0FU) << 12)
@@ -532,17 +556,16 @@ void lcd_draw_text(int32_t x, int32_t y, const char *utf8,
 }
 
 void lcd_draw_text_centered(int32_t x, int32_t y, int32_t w, int32_t h,
-                            const char *utf8, uint16_t fg, uint16_t bg,
-                            uint8_t scale, uint8_t opaque)
+                            const char *utf8, uint16_t fg, uint16_t bg, uint8_t scale)
 {
     int32_t tw = lcd_text_width(utf8, scale);
     int32_t th = 16 * (scale ? scale : 1);
     int32_t tx = x + (w - tw) / 2;
     int32_t ty = y + (h - th) / 2;
-    lcd_draw_text(tx, ty, utf8, fg, bg, scale, opaque);
+    lcd_draw_text(tx, ty, utf8, fg, bg, scale);
 }
 
-/* 紧凑查表版七段数码管字符绘制（0..9 与 A..F 查 SEG_HEX[16]，另兼容 L、P、H、星号、井号、减号） */
+/* 紧凑查表版七段数码管字符绘制（0..9/A..F 查 SEG_HEX，扩展字母查 SEG_EXTRA） */
 void lcd_draw_7seg_char(int32_t x, int32_t y, int32_t w, int32_t h,
                         char ch, uint16_t on_color, uint16_t off_color, uint16_t bg_color)
 {
@@ -551,22 +574,24 @@ void lcd_draw_7seg_char(int32_t x, int32_t y, int32_t w, int32_t h,
         0x3FU, 0x06U, 0x5BU, 0x4FU, 0x66U, 0x6DU, 0x7DU, 0x07U,
         0x7FU, 0x6FU, 0x77U, 0x7CU, 0x39U, 0x5EU, 0x79U, 0x71U
     };
+    static const struct { char ch; uint8_t mask; } SEG_EXTRA[] = {
+        {'L', 0x38U}, {'P', 0x73U}, {'O', 0x3FU}, {'S', 0x6DU}, {'N', 0x37U},
+        {'R', 0x50U}, {'T', 0x78U}, {'K', 0x76U}, {'U', 0x3EU},
+        {'H', 0x76U}, {'*', 0x76U}, {'#', 0x76U}, {'-', 0x40U}
+    };
     uint8_t mask = 0U;
+    if (ch >= 'a' && ch <= 'z') ch = (char)(ch - ('a' - 'A'));
     if (ch >= '0' && ch <= '9') {
         mask = SEG_HEX[ch - '0'];
-    } else if (ch >= 'a' && ch <= 'z') {
-        ch = (char)(ch - ('a' - 'A'));
-    }
-    if (ch >= 'A' && ch <= 'F') {
+    } else if (ch >= 'A' && ch <= 'F') {
         mask = SEG_HEX[10 + (ch - 'A')];
-    } else if (ch == 'L') {
-        mask = 0x38U;
-    } else if (ch == 'P') {
-        mask = 0x73U;
-    } else if (ch == 'H' || ch == '*' || ch == '#') {
-        mask = 0x76U;
-    } else if (ch == '-') {
-        mask = 0x40U;
+    } else {
+        for (uint32_t i = 0U; i < sizeof(SEG_EXTRA) / sizeof(SEG_EXTRA[0]); ++i) {
+            if (SEG_EXTRA[i].ch == ch) {
+                mask = SEG_EXTRA[i].mask;
+                break;
+            }
+        }
     }
 
     lcd_fill_rect(x, y, w, h, bg_color);
@@ -584,17 +609,4 @@ void lcd_draw_7seg_char(int32_t x, int32_t y, int32_t w, int32_t h,
     lcd_fill_rect(x + pad,             mid + t + 1,       t, vh, (mask & 0x10U) ? on_color : off_color); /* E */
     lcd_fill_rect(x + pad,             y + pad + t + 1,   t, vh, (mask & 0x20U) ? on_color : off_color); /* F */
     lcd_fill_rect(x + pad + t,         mid,               hw, t, (mask & 0x40U) ? on_color : off_color); /* G */
-}
-
-void lcd_draw_color_bars(int32_t x, int32_t y, int32_t w, int32_t h)
-{
-    static const uint16_t bars[8] = {
-        COLOR_WHITE, COLOR_YELLOW, COLOR_CYAN, COLOR_GREEN,
-        COLOR_MAGENTA, COLOR_RED, COLOR_BLUE, COLOR_BLACK
-    };
-    int32_t bw = w / 8;
-    for (int32_t i = 0; i < 8; ++i) {
-        int32_t cw = (i == 7) ? (w - i * bw) : bw;
-        lcd_fill_rect(x + i * bw, y, cw, h, bars[i]);
-    }
 }

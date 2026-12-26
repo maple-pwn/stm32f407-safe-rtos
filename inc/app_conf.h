@@ -71,6 +71,11 @@
 #define APP_UART_AUTH_MAX_FAIL          3U    /* 连续认证失败 3 次锁定 */
 #define APP_UART_LOCKOUT_MS             30000U
 
+/* 高安全电子密码控制器 (VaultGuard F407) 参数 */
+#define APP_VAULT_AUTO_RELOCK_MS        30000U /* 开锁后 30 s 无操作自动回锁 */
+#define APP_VAULT_INPUT_TIMEOUT_MS      15000U /* 键盘输密 15 s 无操作自动清空防残留 */
+#define APP_VAULT_DEFAULT_TEMP_THR      450    /* 默认散热/高温预警阈值 (45.0 ℃, 0.1℃/LSB) */
+
 /* 空间放置属性宏：
  *   APP_KPRIV_BSS      -> CCMRAM 起始 3 KB 内核私有段（MPU Region 5: 特权 RW / 非特权 RO）
  *   APP_STACK_SECTION  -> 任务栈：MinSizeRel 迁入 32B 对齐 CCMRAM，Debug 留在主 SRAM 便于对比

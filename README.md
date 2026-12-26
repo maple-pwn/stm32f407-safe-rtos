@@ -1,88 +1,57 @@
-# 野火霸天虎 STM32F407ZGT6 安全隔离多任务触控中台 (Touch Lab OS)
+# VaultGuard F407 — STM32F407ZGT6 高安全电子密码控制器
 
-基于 **野火霸天虎（`STM32F407ZGT6`）** + **4.5 寸 854×480 MCU 16-bit 彩屏 (`ILI9806G`) + 5 点电容触摸 (`GT5688`)**，结合 **自研 Cortex-M4F 抢占式轻量安全 RTOS 内核**，整合《Cortex-M4 实验指导书》第 3 章 **全部 23 个实验（3.1 ~ 3.23）** 及课程安全综合实验要求（容错、抗干扰、抗攻击、低功耗、Class B 自检、极限空间压缩），共 **10 个中文/英文触控页面**（UI 严格位于右侧 `640×480` 区域 `UI_X0=214`，左侧 `x=0..213` 恒黑并屏蔽触摸）。
+基于 **野火霸天虎（`STM32F407ZGT6`）** + **4.5 寸 854×480 MCU 16-bit 彩屏 (`ILI9806G`) + 5 点电容触摸 (`GT5688`)** 与 **自研 Cortex-M4F 抢占式非特权安全 RTOS 内核**，在保留全套容错、抗干扰、抗攻击、低功耗与 IEC 60730 Class B 自检底座之上，构建的 **VaultGuard F407 高安全电子密码控制器**（5 页低像素极简触控界面，UI 严格位于右侧 `640×480` 区域 `UI_X0=214`，左侧 `x=0..213` 恒黑并屏蔽触摸）。
 
 ## 核心文档导航
 
-- **真机验收报告**：[SAFETY_OPTIMIZATION_REPORT.md](SAFETY_OPTIMIZATION_REPORT.md)（三期优化与 HIL 实测数据）
-- **全策略技术详解**：[OPTIMIZATION_STRATEGIES_GUIDE.md](OPTIMIZATION_STRATEGIES_GUIDE.md)（架构、MPU、TMR、Class B、DMA 与低功耗详述）
-- **23 项外设验收基线**：[EXPERIMENT_VERIFICATION_REPORT.md](EXPERIMENT_VERIFICATION_REPORT.md)
+- **设计与真机验收报告（含 Bug 排查实录）**：[SAFETY_OPTIMIZATION_REPORT.md](SAFETY_OPTIMIZATION_REPORT.md)
+- **全策略与极限压缩技术详解**：[OPTIMIZATION_STRATEGIES_GUIDE.md](OPTIMIZATION_STRATEGIES_GUIDE.md)
+- **23 项基础外设验收基线**：[EXPERIMENT_VERIFICATION_REPORT.md](EXPERIMENT_VERIFICATION_REPORT.md)
 
-## 硬件与引脚映射（无冲突实板验证）
+## 极限压缩与真机核心指标（2026-12-26，`MinSizeRel`）
+
+| 指标 | 实测值 | 说明 |
+| --- | --- | --- |
+| **Flash 占用** | **`50,028 B` (`4.77%`)** | 较初版 `Debug` (`96,860 B`) **-48.35%**；已签名 `CRC32=0x14D0742C` |
+| **主 SRAM 占用** | **`340 B` (`0.26%`)** | **`.data = 0 B`**, **`.bss = 44 B`** (DMA2 硬件物理下限), `.noinit = 296 B` |
+| **`.kpriv` 内核保护段** | **`2,368 B / 2,560 B`** | MPU Region 5 **`SRD=0xE0`**（特权 RW / 非特权 RO） |
+| **CCMRAM 实际分配** | **`10,024 B` (`15.30%`)** | `.kpriv 2,560 B + .ccmbss 5,928 B + MSP 1,536 B` |
+| **统一无损压缩字库** | **`5,087 B`** | 95 ASCII + 194 汉字共享规范 Huffman + 半行差分 + Top-32 整行字典 |
+| **静置刷屏闪烁** | **`diff = 0`** | 开机 `frames=1`、`PAGE_VAULT` 2s / `PAGE_PASSWD` 1s 零重复刷屏；5 页全刷 `72.9~76.5 ms` |
+| **6 任务栈水位** | **全部 `≤ 70%`** | `Task_HW 70%` / `Task_UI 68%` / `Task_LED 30%` / `Act & Beep 23%` / `Idle 19%` |
+
+## 5 页低像素触控界面与主要安全功能
+
+1. **密码锁控主面板 (`PAGE_VAULT`)**：8 位暗显星号数码管、动态 Fisher-Yates 洗牌防肩窥 4×4 键盘、30 s 自动回锁、15 s 输入超时清空、3 次错密 30 s 锁止（跨软/看门狗复位保持不绕过）、默认 PIN `4070`。
+2. **改密与远程鉴权 (`PAGE_PASSWD`)**：仅解锁态允许 3 步改密（禁弱口令 + 15 s 超时擦除中间态）、`CHALLENGE` 硬件 UID 挑战码与 `USART1` 恒定时间鉴权状态监控。
+3. **防拆与权限联锁 (`PAGE_ENV_LOCK`)**：光电门磁/光敏开盖/超温预警及双通道 ADC 示波器；锁闭态禁止越权操作执行器（继电器/锁舌舵机/散热风机/步进机械闩）及禁止篡改防拆开关与温度阈值。
+4. **审计日志与任务 (`PAGE_AUDIT_LOG`)**：`USART1` 安全审计日志环形窗口（36 字符截断）、6 任务栈水位与信号量实时监控。
+5. **安全监控与注入 (`PAGE_SAFETY_SEC`)**：冷热启动原因、TMR/REG/FCRC/CFI/STK/MPU/CSS 遥测，一键注入 TMR 位翻转、寄存器篡改、Flash CRC 篡改、软复位、IWDG 测试及静音蜂鸣音效面板；其中 `TMR翻转`/`篡改REG` 注入带累计自愈计数、~1 s 柔和绿框高亮反馈及 `USART1` 审计日志记录。
+
+## 硬件与引脚映射（实板验证）
 
 | 模块 | 芯片/协议 | 霸天虎 STM32F407ZGT6 引脚 |
 | --- | --- | --- |
 | 主控 & 时钟 | `STM32F407ZGT6` | HSE `25 MHz` → PLL `168 MHz`（AHB 168 / APB1 42 / APB2 84 MHz，CSS 掉振回退 HSI） |
-| 4.5 寸 854×480 液晶屏 | `ILI9806G` (`0x9806`) FSMC 16-bit | Bank1 NORSRAM3 (`0x68000000`/`0x68000002`), `CS=PG10`, `DC=PF0`, `WR=PD5`, `RD=PD4`, `RST=PF11`, `BK=PF9 (TIM14_CH1 PWM)`, `D0~D15` |
-| 5 点电容触摸屏 | `GT5688` (I2C `0xBA`, `swap_xy=1, inv_x=0, inv_y=0`) | Soft-I2C `SCL=PD7`, `SDA=PD3`, `RST=PD6`, `INT=PG8` |
-| 3.1 RGB 彩灯 | 共阳极低电平亮 | `PF6`(红)、`PF7`(绿)、`PF8`(蓝) |
-| 3.2 蜂鸣器 | 有源高电平响（1 ms 非阻塞 `DRV_Buzzer`，含 `APP_MUTE_BUZZER_HW` 物理静音开关） | `PG7`（当前默认静音，验收改 `0U`） |
-| 3.3 直流电机 | `TIM3_CH1` 20 kHz PWM + DIR | `PA6`(PWM)、`PA7`(方向) |
-| 3.4 舵机 | `TIM4_CH1` 50 Hz (0.5~2.5 ms) | `PB6` |
-| 3.5 四相八拍步进电机 | GPIO 推挽输出 | `PC6`、`PC7`、`PC8`、`PC9` |
-| 3.6 串口 1 | `USART1` 115200 8N1 (`RXNEIE`/`TXEIE` 全中断) | `PA9`(TX)、`PA10`(RX)，支持 `CHALLENGE`, `AUTH 4070`, `LED R/G/B/OFF`, `BEEP`, `STATUS` |
-| 3.7 继电器 | GPIO 推挽输出 | `PA4` |
-| 3.8 SysTick | 1 ms 滴答 + 秒表 | Cortex-M4 SysTick + DWT 微秒计时 |
-| 3.9 按键 & 数码管 | 实体按键消抖 + 4×4 触控键盘 + 8 位七段数码管 | `KEY1=PA0`、`KEY2=PC13`（双键同按硬件急停） |
-| 3.10 ADC & 3.14 温度 | `TIM2_TRGO` 1 kHz 触发 + `DMA2_Stream0` 循环采集 | `PB0`(电位器 CH8)、`PB1`(光敏电阻 CH9)、片内温度(CH16)、`VREFINT`(CH17) |
-| 3.11 红外 & 3.15 光电 | `EXTI9`/`EXTI8` 下降沿解码/计数 + 3 拍消抖滤波 | `PB9`(IR NEC)、`PB8`(光电开关) |
-| 3.12 & 3.13 屏显/触控 | 彩条检测 + 5 指画板 + `DMA2_Stream6` 异步填充 | `ILI9806G` + `GT5688` |
-| 3.16 ~ 3.22 安全 RTOS | 8 区 MPU + 非特权隔离 + `SVC #0..#4` + FPU 惰性保存 | `Task_HW` (特权) / `Task_Act` / `Task_Beep` / `Task_LED` / `Task_UI` / `Idle` (非特权) |
-| 3.23 & 安全监控页 | 全外设综合测试 + 故障注入/容错/安全态总览 | 触摸中台第 9 / 10 页 |
-
-## 工程结构
-
-```text
-.
-├── CMakeLists.txt
-├── cmake/
-│   ├── arm-none-eabi-gcc.cmake      # ARM GCC 交叉编译工具链
-│   └── STM32F407ZGTx_FLASH.ld       # 1MB Flash / 128KB SRAM / 64KB CCMRAM (.kpriv 3KB + .ccmbss + 1.5KB MSP)
-├── inc/
-│   ├── app_conf.h                   # 模块编译开关、APP_MUTE_BUZZER_HW 与 Debug/MinSizeRel 自动策略
-│   ├── stm32f407xx_min.h            # STM32F407 精简寄存器定义
-│   ├── board_batianhu_f407.h        # 野火霸天虎全引脚映射
-│   ├── font_data.h                  # 8x16 ASCII + 165 字 2-bit/Top-256 行字典压缩中文字库 (4,626 B)
-│   ├── mini_fmt.h                   # 零堆 mini_snprintf 声明
-│   ├── drv_buzzer.h                 # 非阻塞节奏表蜂鸣器接口
-│   ├── data_unit.h                  # 三异构掩码 TMR 数据仓与 .noinit 持久结构定义
-│   ├── safety_sec.h                 # MPU/WDT/RNG/CFI/等价实现/Class B 自检接口
-│   ├── rtos.h                       # Cortex-M4F 抢占式非特权 RTOS 内核接口
-│   ├── lcd_ili9806g.h               # FSMC 854x480 液晶驱动与背光 PWM 接口
-│   ├── touch_gt9xx.h                # GT5688/GT9xx 5 点电容触摸驱动
-│   ├── periph_labs.h                # 外设驱动与唯一特权同步入口 hw_io_sync_step()
-│   └── ui_app.h                     # 640x480 (右侧3/4视口) 10 页面触控中台 UI
-├── src/
-│   ├── startup_stm32f407xx.s        # 向量表 + 上电纯寄存器 RAM March C- + 无 crt0 直启 main
-│   ├── system_stm32f407.c           # 168MHz PLL / CSS / DWT / DBG_SLEEP / WFI 延时
-│   ├── syscalls.c                   # -nostdlib 独立 memcpy/memmove/memset/strlen
-│   ├── rtos.c                       # BASEPRI 临界区 + 动态 MPU R7 栈护栏 + SVC + 任务 WDG
-│   ├── mini_fmt.c                   # 零堆格式化实现
-│   ├── drv_buzzer.c                 # 1 ms SysTick 非阻塞发声驱动
-│   ├── data_unit.c                  # 8B DU_TMR_DESC 描述表 + 等价表决 TMR + HW-CRC32/UID 持久区
-│   ├── safety_sec.c                 # 8 区 MPU (R5 SRD=0xC0) + 三重 WDT + 8 分片刷新 + Flash CRC + PVD
-│   ├── lcd_ili9806g.c               # 读写分离 FSMC + X 窗口缓存 + DMA2 填屏 + 压缩字库解码
-│   ├── touch_gt9xx.c                # 350kHz 软 I2C + 自适应 1B/9B 扫描
-│   ├── periph_labs.c                # DMA2 ADC1 + TXEIE UART + 乱序随机执行/CFI 同步边界
-│   ├── ui_app.c                     # 脏位掩码局部刷新 10 页面触控界面
-│   └── main.c                       # 速率单调任务编排与入口
-└── tools/
-    ├── gen_font.py                  # 自动提取源码字符串实引汉字并生成压缩 font_data.h
-    └── patch_flash_crc.py           # 构建期回填硬件同构 CRC32 至 .flash_crc 段
-```
+| 4.5 寸 854×480 彩屏 | `ILI9806G` (`0x9806`) FSMC 16-bit | Bank1 NORSRAM3 (`0x68000000`/`0x68000002`), `CS=PG10`, `DC=PF0`, `WR=PD5`, `RD=PD4`, `RST=PF11`, `BK=PF9 (TIM14_CH1 PWM)`, `D0~D15` |
+| 5 点电容触摸 | `GT5688` (I2C `0xBA`, `swap_xy=1, inv_x=0, inv_y=0`) | Soft-I2C `SCL=PD7`, `SDA=PD3`, `RST=PD6`, `INT=PG8` |
+| 指示灯 / 蜂鸣器 | 共阳 RGB LED / 有源蜂鸣器（含 `APP_MUTE_BUZZER_HW`） | `PF6`(R), `PF7`(G), `PF8`(B) / `PG7`（开发测试默认静音） |
+| 执行器组 | 直流散热风机 / 锁舌舵机 / 步进闩 / 继电器 | `PA6/PA7` (`TIM3` 20 kHz), `PB6` (`TIM4` 50 Hz), `PC6~PC9`, `PA4` |
+| 串口 1 | `USART1` 115200 8N1 (`RXNEIE`/`TXEIE`) | `PA9`(TX), `PA10`(RX)，支持 `AUTH`/`LOCK`/`OPEN`/`PASSWD`/`CHALLENGE`/`STATUS`/`UNLOCK` |
+| 按键 & 传感器 | 实体键 / ADC1 DMA2 / 红外 & 门磁光电 | `KEY1=PA0`, `KEY2=PC13` (双按急停), `PB0`(VR), `PB1`(LS), 片内温度/VREF, `PB9`(IR), `PB8`(光电) |
 
 ## 编译与烧录
 
 ```powershell
-# 新增或修改中文字符后，编译前必须重新生成压缩字库：
+# 新增或修改中文字符后，编译前必须重新生成统一无损压缩字库：
 uv run --with pillow python tools/gen_font.py
 
-# Debug 模式（-O0 -g3，自动关闭 IWDG/WWDG，Flash 77,780 B / 主 SRAM 6,812 B）
+# Debug 模式（-O0 -g3，自动关闭 IWDG/WWDG，Flash 78,024 B / 主 SRAM 7,308 B）
 cmake --build build_debug
 
-# MinSizeRel 模式（-Os -flto -nostdlib，0 警告，Flash 50,480 B / 主 SRAM 596 B / CCMRAM 实际 9,312 B）
+# MinSizeRel 模式（-Oz -flto -nostdlib，0 警告，Flash 50,028 B / 主 SRAM 340 B / CCMRAM 10,024 B）
 cmake --build build
 
-# 烧录并复位运行（需接入 ST-LINK/V2；现场需发声时将 inc/app_conf.h 中 APP_MUTE_BUZZER_HW 改为 0U）
+# 烧录并复位运行（现场验收需发声时将 inc/app_conf.h 中 APP_MUTE_BUZZER_HW 改为 0U）
 cmake --build build --target flash
 ```

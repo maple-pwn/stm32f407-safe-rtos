@@ -3,7 +3,7 @@
  * @brief   STM32F407ZGT6 三级物理内存分区链接脚本 (1024KB Flash / 128KB SRAM / 64KB CCMRAM)
  * @details 核心布局设计：
  *   1. FLASH (0x08000000): .isr_vector -> .text -> .rodata -> .data/.ccmram LMA -> .flash_crc
- *   2. CCMRAM (0x10000000): .kpriv (精确3KB, 对应MPU Region 5 SRD=0xC0) -> .ccmbss -> ._msp_stack (1.5KB 栈顶)
+ *   2. CCMRAM (0x10000000): .kpriv (精确2.5KB, 对应MPU Region 5 SRD=0xE0) -> .ccmbss -> ._msp_stack (1.5KB 栈顶)
  *   3. 主 SRAM (0x20000000): .data -> .bss (DMA2专用缓冲与SVC用户出参) -> .noinit (热复位保留A/B持久区)
  * ============================================================================ */
 
@@ -122,7 +122,7 @@ SECTIONS
     _edata = .;
   } >RAM AT> FLASH
 
-  /* 6. 内核私有段 .kpriv：置于 CCMRAM 起始 3 KB，匹配 MPU Region 5 (4 KB, SRD=0xC0 禁用高 2x512B 子区)
+  /* 6. 内核私有段 .kpriv：置于 CCMRAM 起始 2.5 KB，匹配 MPU Region 5 (4 KB, SRD=0xE0 禁用高 3x512B 子区)
    *    实现特权态 RW、非特权态 RO（越权写入直接触发 MemManage 异常，见 Test H1）。 */
   .kpriv (NOLOAD) :
   {
@@ -132,9 +132,9 @@ SECTIONS
     *(.kpriv*)
     . = ALIGN(4);
     _ekpriv = .;
-    /* 编译期强校验：严禁 .kpriv 越过 MPU Region 5 生效的 3072 B 保护边界 */
-    ASSERT(_ekpriv <= ORIGIN(CCMRAM) + 3072, ".kpriv exceeds 3KB MPU Region 5 active subregions");
-    . = ORIGIN(CCMRAM) + 3072;
+    /* 编译期强校验：严禁 .kpriv 越过 MPU Region 5 生效的 2560 B 保护边界 */
+    ASSERT(_ekpriv <= ORIGIN(CCMRAM) + 2560, ".kpriv exceeds 2.5KB MPU Region 5 active subregions");
+    . = ORIGIN(CCMRAM) + 2560;
   } >CCMRAM
 
   /* 记录 .ccmram 初值镜像在 Flash 中的装载地址 (LMA) */

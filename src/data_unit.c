@@ -13,6 +13,8 @@
 #include "stm32f407xx_min.h"
 #include "rtos.h"
 #include "mini_fmt.h"
+#include "safety_sec.h"
+#include "drv_buzzer.h"
 #include <stddef.h>
 #include <string.h>
 
@@ -21,7 +23,7 @@ extern volatile uint32_t g_sec_rand_eq_a;
 extern volatile uint32_t g_sec_rand_eq_b;
 
 /* 硬件 CRC->DR 共享仲裁纪元：每次 du_hw_crc32_uid() 占用外设时递增，通知后台 Flash CRC 分片重扫 */
-__attribute__((used)) volatile uint32_t g_crc_hw_epoch = 0U;
+APP_KPRIV_BSS __attribute__((used)) volatile uint32_t g_crc_hw_epoch;
 
 /* DMA2_Stream6 LCD 纯色填充源字（严禁放入 CCMRAM，必须位于主 SRAM .bss） */
 static volatile uint16_t s_dma_fill_color;
@@ -91,10 +93,10 @@ _Static_assert(sizeof(DuTmrDesc) == 8U, "DuTmrDesc must stay 8 bytes");
 #define DESC_STEPPER(dom)            { 0U, 0U, 0U, (uint8_t)(dom), (uint8_t)(TMR_F_SIGNED | TMR_F_STEPPER) }
 
 static const DuTmrDesc DU_TMR_DESC[DU_TMR_COUNT] = {
-    [DU_TMR_LED_MODE]             = DESC_U(LED_MODE_MARQUEE, 0U, 3U, DU_DOM_LED),
+    [DU_TMR_LED_MODE]             = DESC_U(LED_MODE_MANUAL, 0U, 3U, DU_DOM_LED),
     [DU_TMR_LED_R]                = DESC_U(0U, 0U, 1U, DU_DOM_LED),
     [DU_TMR_LED_G]                = DESC_U(0U, 0U, 1U, DU_DOM_LED),
-    [DU_TMR_LED_B]                = DESC_U(0U, 0U, 1U, DU_DOM_LED),
+    [DU_TMR_LED_B]                = DESC_U(1U, 0U, 1U, DU_DOM_LED),
     [DU_TMR_LED_PERIOD_MS]        = DESC_U(400U, 100U, 2000U, DU_DOM_LED),
     [DU_TMR_LED_TOGGLE_CNT]       = DESC_U32(0U, DU_DOM_LED),
 
@@ -106,8 +108,7 @@ static const DuTmrDesc DU_TMR_DESC[DU_TMR_COUNT] = {
     [DU_TMR_DC_DIR]               = DESC_U(0U, 0U, 1U, DU_DOM_MOTOR),
     [DU_TMR_DC_DUTY]              = DESC_U_SZ(50U, 0U, 100U, DU_DOM_MOTOR),
 
-    [DU_TMR_SERVO_ANGLE]          = DESC_U(90U, 0U, 180U, DU_DOM_MOTOR),
-    [DU_TMR_SERVO_SWEEP]          = DESC_U(0U, 0U, 1U, DU_DOM_MOTOR),
+    [DU_TMR_SERVO_ANGLE]          = DESC_U(0U, 0U, 180U, DU_DOM_MOTOR),
 
     [DU_TMR_STEPPER_DIR]          = DESC_U(STEPPER_STOP, 0U, 2U, DU_DOM_MOTOR),
     [DU_TMR_STEPPER_PHASE]        = DESC_U(0U, 0U, 7U, DU_DOM_MOTOR),
@@ -120,10 +121,6 @@ static const DuTmrDesc DU_TMR_DESC[DU_TMR_COUNT] = {
 
     [DU_TMR_RELAY_ON]             = DESC_U(0U, 0U, 1U, DU_DOM_UART),
     [DU_TMR_RELAY_CNT]            = DESC_U32(0U, DU_DOM_UART),
-
-    [DU_TMR_SW_RUNNING]           = DESC_U(1U, 0U, 1U, DU_DOM_LED),
-    [DU_TMR_SW_START_MS]          = DESC_U32(0U, DU_DOM_NONE),
-    [DU_TMR_SW_ACCUM_MS]          = DESC_U32(0U, DU_DOM_LED),
 
     [DU_TMR_KEY1_DOWN]            = DESC_U(0U, 0U, 1U, DU_DOM_KEY),
     [DU_TMR_KEY2_DOWN]            = DESC_U(0U, 0U, 1U, DU_DOM_KEY),
@@ -177,6 +174,16 @@ static const DuTmrDesc DU_TMR_DESC[DU_TMR_COUNT] = {
     [DU_TMR_LAST_FAULT_PC]        = DESC_U32(0U, DU_DOM_SEC),
     [DU_TMR_LAST_FAULT_CFSR]      = DESC_U32(0U, DU_DOM_SEC),
     [DU_TMR_LAST_FAULT_ADDR]      = DESC_U32(0U, DU_DOM_SEC),
+
+    /* 电子密码控制器 (VaultGuard F407)：不可恢复时优先回退为上锁安全态 */
+    [DU_TMR_VAULT_STATE]          = DESC_U(VAULT_LOCKED, 0U, 0xFFFFU, DU_DOM_VAULT),
+    [DU_TMR_VAULT_PIN]            = DESC_U32(0U, DU_DOM_VAULT), /* 初值由 du_system_init_defaults 写入完整 32 位 "4070" */
+    [DU_TMR_VAULT_FAILS]          = DESC_U_SZ(0U, 0U, 10U, DU_DOM_VAULT),
+    [DU_TMR_VAULT_LOCKOUT_END_MS] = DESC_U32(0U, DU_DOM_VAULT),
+    [DU_TMR_VAULT_UNLOCK_END_MS]  = DESC_U32(0U, DU_DOM_VAULT),
+    [DU_TMR_VAULT_TAMPER_FLAGS]   = DESC_U_SZ(0U, 0U, 0xFFFFU, DU_DOM_VAULT),
+    [DU_TMR_VAULT_TEMP_THR_X10]   = DESC_I16(APP_VAULT_DEFAULT_TEMP_THR, 300, 650, DU_DOM_ADC),
+    [DU_TMR_VAULT_CFG_FLAGS]      = DESC_U((VAULT_CFG_DOOR_TAMP | VAULT_CFG_AUTO_FAN), 0U, 0xFFFFU, DU_DOM_VAULT),
 };
 
 /* ==================== 运行时数据单元仓（置于 .kpriv，特权 RW / 非特权 RO） ==================== */
@@ -220,9 +227,6 @@ enum {
     DU_SVC_DC_WRITE       = 10U,
     DU_SVC_STEPPER_ADV    = 11U,
     DU_SVC_RELAY_WRITE    = 12U,
-    DU_SVC_SW_RUN_WRITE   = 13U,
-    DU_SVC_SW_RESET       = 14U,
-    DU_SVC_SW_CALC        = 15U,
     DU_SVC_SEG_PUSH       = 16U,
     DU_SVC_SEG_CLEAR      = 17U,
     DU_SVC_READ_WAVES     = 18U,
@@ -237,7 +241,13 @@ enum {
     DU_SVC_CONSUME_DIRTY  = 27U,
     DU_SVC_MARK_DIRTY     = 28U,
     DU_SVC_GET_CYCCNT     = 29U,
-    DU_SVC_LCD_DMA_FILL   = 30U
+    DU_SVC_LCD_DMA_FILL   = 30U,
+    DU_SVC_VAULT_GET_SNAP = 31U,
+    DU_SVC_VAULT_VERIFY   = 32U,
+    DU_SVC_VAULT_CHANGE   = 33U,
+    DU_SVC_VAULT_LOCK     = 34U,
+    DU_SVC_VAULT_EXTEND   = 35U,
+    DU_SVC_VAULT_CLEAR_ALARM = 36U
 };
 
 /* ==================== 三异构掩码派生与主掩码 TMR ==================== */
@@ -530,9 +540,9 @@ void du_system_init_defaults(uint32_t dyn_mask)
         uint32_t v = clamp_desc_val(&DU_TMR_DESC[id], desc_init_val(&DU_TMR_DESC[id]));
         tmr_encode_cell(&s_du.tmr[id], v, m0, m1, m2);
     }
-    tmr_encode_cell(&s_du.tmr[DU_TMR_SW_START_MS], millis(), m0, m1, m2);
+    tmr_encode_cell(&s_du.tmr[DU_TMR_VAULT_PIN],   0x30373034UL, m0, m1, m2); /* 默认 PIN "4070" (ASCII 小端打包) */
     s_du.ui_dirty_mask = 0xFFFFFFFFUL;
-    memcpy(s_du.seg_buf, "F407-LAB", 9U);
+    memcpy(s_du.seg_buf, "LOCK----", 9U);
     du_crit_exit(key);
 }
 
@@ -614,23 +624,36 @@ static void persist_build_snapshot(SystemPersistData *snap)
     snap->dc_dir            = (uint8_t)du_tmr_read_priv(DU_TMR_DC_DIR);
     snap->dc_duty           = (uint8_t)du_tmr_read_priv(DU_TMR_DC_DUTY);
     snap->servo_angle       = (uint8_t)du_tmr_read_priv(DU_TMR_SERVO_ANGLE);
-    snap->servo_sweep       = (uint8_t)du_tmr_read_priv(DU_TMR_SERVO_SWEEP);
     snap->stepper_dir       = (uint8_t)du_tmr_read_priv(DU_TMR_STEPPER_DIR);
     snap->stepper_delay_ms  = (uint16_t)du_tmr_read_priv(DU_TMR_STEPPER_DELAY_MS);
     snap->stepper_steps     = (int32_t)du_tmr_read_priv(DU_TMR_STEPPER_STEPS);
 
     snap->relay_on          = (uint8_t)du_tmr_read_priv(DU_TMR_RELAY_ON);
     snap->relay_cnt         = du_tmr_read_priv(DU_TMR_RELAY_CNT);
-    snap->sw_running        = (uint8_t)du_tmr_read_priv(DU_TMR_SW_RUNNING);
-    snap->sw_accum_ms       = du_calc_stopwatch_ms(millis());
     snap->key1_cnt          = du_tmr_read_priv(DU_TMR_KEY1_CNT);
     snap->key2_cnt          = du_tmr_read_priv(DU_TMR_KEY2_CNT);
     snap->ir_rx_cnt         = du_tmr_read_priv(DU_TMR_IR_RX_CNT);
     snap->photo_cnt         = du_tmr_read_priv(DU_TMR_PHOTO_CNT);
 
     uint32_t key = du_crit_enter();
-    memcpy(snap->seg_buf, s_du.seg_buf, 9U);
+    memcpy(snap->seg_buf, s_du.seg_buf, 8U);
     du_crit_exit(key);
+
+    uint32_t now = millis();
+    uint32_t vstate = du_tmr_read_priv(DU_TMR_VAULT_STATE);
+    uint32_t lock_end = du_tmr_read_priv(DU_TMR_VAULT_LOCKOUT_END_MS);
+    uint32_t pin_u32 = du_tmr_read_priv(DU_TMR_VAULT_PIN);
+    snap->vault_pin_masked     = pin_u32 ^ snap->dyn_mask;
+    snap->vault_state          = (uint16_t)vstate;
+    snap->vault_tamper_flags   = (uint16_t)du_tmr_read_priv(DU_TMR_VAULT_TAMPER_FLAGS);
+    snap->vault_fails          = (uint8_t)du_tmr_read_priv(DU_TMR_VAULT_FAILS);
+    snap->vault_cfg_flags      = (uint8_t)du_tmr_read_priv(DU_TMR_VAULT_CFG_FLAGS);
+    snap->vault_temp_thr_x10   = (int16_t)(int32_t)du_tmr_read_priv(DU_TMR_VAULT_TEMP_THR_X10);
+    if (vstate == VAULT_LOCKOUT && (int32_t)(lock_end - now) > 0) {
+        snap->vault_lockout_rem_ms = (uint32_t)(lock_end - now);
+    } else {
+        snap->vault_lockout_rem_ms = 0U;
+    }
     persist_sign(snap);
 }
 
@@ -690,7 +713,9 @@ void du_persist_record_fault(SafetyFaultType ftype, uint32_t pc, uint32_t lr, ui
     if (ftype == FAULT_STACK) {
         snap.stack_fail_cnt++;
     }
-    snap.sec_mode        = (uint16_t)SEC_MODE_NORMAL;
+    if (snap.sec_mode != (uint16_t)SEC_MODE_LOCKED) {
+        snap.sec_mode = (uint16_t)SEC_MODE_NORMAL;
+    }
     persist_sign(&snap);
     s_persist_a = snap;
     __asm volatile ("dsb" ::: "memory");
@@ -723,13 +748,11 @@ void du_apply_restored_state(const SystemPersistData *p, uint8_t keep_actuators_
 
     if (keep_actuators_safe) {
         du_tmr_write_priv(DU_TMR_DC_RUN,      0U);
-        du_tmr_write_priv(DU_TMR_SERVO_SWEEP, 0U);
         du_tmr_write_priv(DU_TMR_STEPPER_DIR, STEPPER_STOP);
         du_tmr_write_priv(DU_TMR_RELAY_ON,    0U);
         du_tmr_write_priv(DU_TMR_SEC_MODE,    SEC_MODE_NORMAL);
     } else {
         du_tmr_write_priv(DU_TMR_DC_RUN,      p->dc_run);
-        du_tmr_write_priv(DU_TMR_SERVO_SWEEP, p->servo_sweep);
         du_tmr_write_priv(DU_TMR_STEPPER_DIR, p->stepper_dir);
         du_tmr_write_priv(DU_TMR_RELAY_ON,    p->relay_on);
         du_tmr_write_priv(DU_TMR_SEC_MODE,    p->sec_mode ? p->sec_mode : SEC_MODE_NORMAL);
@@ -741,18 +764,71 @@ void du_apply_restored_state(const SystemPersistData *p, uint8_t keep_actuators_
     du_tmr_write_priv(DU_TMR_STEPPER_STEPS,    (uint32_t)p->stepper_steps);
 
     du_tmr_write_priv(DU_TMR_RELAY_CNT,        p->relay_cnt);
-    du_tmr_write_priv(DU_TMR_SW_RUNNING,       p->sw_running);
-    du_tmr_write_priv(DU_TMR_SW_ACCUM_MS,      p->sw_accum_ms);
-    du_tmr_write_priv(DU_TMR_SW_START_MS,      millis());
     du_tmr_write_priv(DU_TMR_KEY1_CNT,         p->key1_cnt);
     du_tmr_write_priv(DU_TMR_KEY2_CNT,         p->key2_cnt);
     du_tmr_write_priv(DU_TMR_IR_RX_CNT,        p->ir_rx_cnt);
     du_tmr_write_priv(DU_TMR_PHOTO_CNT,        p->photo_cnt);
 
+    /* 恢复电子密码控制器配置、加密口令与防复位绕过锁定状态 */
+    uint32_t pin_restored = p->vault_pin_masked ^ p->dyn_mask;
+    if (pin_restored != 0U) {
+        du_tmr_write_priv(DU_TMR_VAULT_PIN, pin_restored);
+    }
+    du_tmr_write_priv(DU_TMR_VAULT_CFG_FLAGS,    p->vault_cfg_flags);
+    du_tmr_write_priv(DU_TMR_VAULT_TEMP_THR_X10, (uint32_t)(int32_t)(p->vault_temp_thr_x10 ? p->vault_temp_thr_x10 : APP_VAULT_DEFAULT_TEMP_THR));
+    du_tmr_write_priv(DU_TMR_VAULT_FAILS,        p->vault_fails);
+    du_tmr_write_priv(DU_TMR_VAULT_TAMPER_FLAGS, p->vault_tamper_flags);
+
     uint32_t key = du_crit_enter();
-    memcpy(s_du.seg_buf, p->seg_buf, 9U);
+    memcpy(s_du.seg_buf, p->seg_buf, 8U);
     s_du.seg_buf[8] = '\0';
     du_crit_exit(key);
+
+    if (p->vault_state == VAULT_LOCKOUT && p->vault_lockout_rem_ms > 0U) {
+        /* 关键抗攻击防线：跨热复位/看门狗复位保持错密锁止倒计时，严禁复位绕过 */
+        uint32_t lock_end = millis() + p->vault_lockout_rem_ms;
+        uint32_t rem_s = (p->vault_lockout_rem_ms + 999U) / 1000U;
+        char seg[9];
+        mini_snprintf(seg, sizeof(seg), "ERR--%02uS", (unsigned)(rem_s % 100U));
+        du_tmr_write_priv(DU_TMR_VAULT_STATE,          VAULT_LOCKOUT);
+        du_tmr_write_priv(DU_TMR_VAULT_LOCKOUT_END_MS, lock_end);
+        du_tmr_write_priv(DU_TMR_UART_LOCKED_UNTIL_MS, lock_end);
+        du_tmr_write_priv(DU_TMR_UART_AUTH_OK,         0U);
+        du_tmr_write_priv(DU_TMR_UART_AUTH_FAILS,      p->vault_fails);
+        du_tmr_write_priv(DU_TMR_SERVO_ANGLE,          0U);
+        du_tmr_write_priv(DU_TMR_RELAY_ON,             0U);
+        du_tmr_write_priv(DU_TMR_DC_RUN,               0U);
+        du_tmr_write_priv(DU_TMR_STEPPER_DIR,          STEPPER_STOP);
+        du_seg_set_text_priv(seg);
+    } else if (keep_actuators_safe) {
+        du_tmr_write_priv(DU_TMR_VAULT_STATE,          VAULT_LOCKED);
+        du_tmr_write_priv(DU_TMR_VAULT_LOCKOUT_END_MS, 0U);
+        du_tmr_write_priv(DU_TMR_SERVO_ANGLE,          0U);
+        du_seg_set_text_priv("LOCK----");
+    } else {
+        uint16_t vs = p->vault_state;
+        if (vs == VAULT_ALARM) {
+            du_tmr_write_priv(DU_TMR_VAULT_STATE, VAULT_ALARM);
+            du_tmr_write_priv(DU_TMR_SERVO_ANGLE, 0U);
+            du_tmr_write_priv(DU_TMR_RELAY_ON,    0U);
+            du_tmr_write_priv(DU_TMR_DC_RUN,      0U);
+            du_tmr_write_priv(DU_TMR_STEPPER_DIR, STEPPER_STOP);
+            du_seg_set_text_priv("ALRT----");
+        } else if (vs == VAULT_UNLOCKED) {
+            /* 开锁态经热复位后强制安全落锁、断继电器、清倒计时残留 */
+            du_tmr_write_priv(DU_TMR_VAULT_STATE, VAULT_LOCKED);
+            du_tmr_write_priv(DU_TMR_SERVO_ANGLE, 0U);
+            du_tmr_write_priv(DU_TMR_RELAY_ON,    0U);
+            du_tmr_write_priv(DU_TMR_DC_RUN,      0U);
+            du_tmr_write_priv(DU_TMR_STEPPER_DIR, STEPPER_STOP);
+            du_tmr_write_priv(DU_TMR_UART_AUTH_OK, 0U);
+            du_seg_set_text_priv("LOCK----");
+        } else {
+            /* 普通软复位默认安全回锁（保留 servo_angle 等参数供 Test D 验证） */
+            du_tmr_write_priv(DU_TMR_VAULT_STATE, VAULT_LOCKED);
+        }
+        du_tmr_write_priv(DU_TMR_VAULT_LOCKOUT_END_MS, 0U);
+    }
 }
 
 void du_set_boot_info(uint8_t is_warm, BootResetCause cause, uint32_t cold_cnt, uint32_t warm_cnt, uint32_t fault_rec_cnt)
@@ -784,7 +860,6 @@ static void du_get_lab_snapshot_priv(LabSnapshot *out)
     out->dc_duty          = (uint8_t)du_tmr_read_priv(DU_TMR_DC_DUTY);
 
     out->servo_angle      = (uint8_t)du_tmr_read_priv(DU_TMR_SERVO_ANGLE);
-    out->servo_sweep      = (uint8_t)du_tmr_read_priv(DU_TMR_SERVO_SWEEP);
 
     out->stepper_dir      = (StepperDir)du_tmr_read_priv(DU_TMR_STEPPER_DIR);
     out->stepper_phase    = (uint8_t)du_tmr_read_priv(DU_TMR_STEPPER_PHASE);
@@ -797,10 +872,6 @@ static void du_get_lab_snapshot_priv(LabSnapshot *out)
 
     out->relay_on         = (uint8_t)du_tmr_read_priv(DU_TMR_RELAY_ON);
     out->relay_cnt        = du_tmr_read_priv(DU_TMR_RELAY_CNT);
-
-    out->sw_running       = (uint8_t)du_tmr_read_priv(DU_TMR_SW_RUNNING);
-    out->sw_start_ms      = du_tmr_read_priv(DU_TMR_SW_START_MS);
-    out->sw_accum_ms      = du_tmr_read_priv(DU_TMR_SW_ACCUM_MS);
 
     out->key1_down        = (uint8_t)du_tmr_read_priv(DU_TMR_KEY1_DOWN);
     out->key2_down        = (uint8_t)du_tmr_read_priv(DU_TMR_KEY2_DOWN);
@@ -903,6 +974,286 @@ static void du_seg_clear_priv(void)
     du_crit_exit(key);
 }
 
+void du_seg_set_text_priv(const char *txt8)
+{
+    if (!txt8) return;
+    char next[9];
+    uint8_t i = 0U;
+    while (i < 8U && txt8[i] != '\0') {
+        next[i] = txt8[i];
+        i++;
+    }
+    while (i < 8U) {
+        next[i++] = ' ';
+    }
+    next[8] = '\0';
+    uint32_t key = du_crit_enter();
+    uint8_t diff = 0U;
+    for (uint8_t j = 0U; j < 9U; ++j) {
+        if (s_du.seg_buf[j] != next[j]) { diff = 1U; break; }
+    }
+    if (diff) {
+        memcpy(s_du.seg_buf, next, 9U);
+        s_du.ui_dirty_mask |= DU_DOM_BIT(DU_DOM_KEY) | DU_DOM_BIT(DU_DOM_VAULT);
+    }
+    du_crit_exit(key);
+}
+
+/* ==================== 电子密码控制器 (VaultGuard F407) 特权核原语 ==================== */
+static void du_copy_user_cstr(char *dst, uint32_t dst_sz, const char *src, uint8_t check_user);
+static void du_uart_log_priv(const char *prefix, const char *msg, uint8_t check_user);
+
+static VaultState vault_read_state_priv(void)
+{
+    uint32_t v = du_tmr_read_priv(DU_TMR_VAULT_STATE);
+    if (v != VAULT_LOCKED && v != VAULT_UNLOCKED && v != VAULT_LOCKOUT && v != VAULT_ALARM) {
+        return VAULT_ALARM;
+    }
+    return (VaultState)v;
+}
+
+static uint32_t vault_pack_pin4(const char *pin4)
+{
+    return ((uint32_t)(uint8_t)pin4[0])
+         | ((uint32_t)(uint8_t)pin4[1] << 8)
+         | ((uint32_t)(uint8_t)pin4[2] << 16)
+         | ((uint32_t)(uint8_t)pin4[3] << 24);
+}
+
+static void vault_unpack_pin4(uint32_t packed, char out[5])
+{
+    out[0] = (char)(packed & 0xFFU);
+    out[1] = (char)((packed >> 8) & 0xFFU);
+    out[2] = (char)((packed >> 16) & 0xFFU);
+    out[3] = (char)((packed >> 24) & 0xFFU);
+    out[4] = '\0';
+}
+
+static void vault_wipe_buf(volatile char *buf, uint32_t len)
+{
+    for (uint32_t i = 0U; i < len; ++i) {
+        buf[i] = '\0';
+    }
+}
+
+static uint8_t vault_is_4digits(const char *s)
+{
+    if (!s) return 0U;
+    for (uint8_t i = 0U; i < 4U; ++i) {
+        if (s[i] < '0' || s[i] > '9') return 0U;
+    }
+    return (s[4] == '\0') ? 1U : 0U;
+}
+
+static uint8_t vault_is_weak_pin(const char *s)
+{
+    if (s[0] == s[1] && s[1] == s[2] && s[2] == s[3]) {
+        return 1U; /* 拦截 0000/1111/.../9999 */
+    }
+    if ((s[1] == s[0] + 1 && s[2] == s[1] + 1 && s[3] == s[2] + 1) ||
+        (s[1] == s[0] - 1 && s[2] == s[1] - 1 && s[3] == s[2] - 1)) {
+        return 1U; /* 拦截 1234/4321 等顺号弱口令 */
+    }
+    return 0U;
+}
+
+static void vault_get_snapshot_priv(VaultSnapshot *out)
+{
+    if (!out) return;
+    uint32_t now = millis();
+    VaultState st = vault_read_state_priv();
+    uint32_t lock_end   = du_tmr_read_priv(DU_TMR_VAULT_LOCKOUT_END_MS);
+    uint32_t unlock_end = du_tmr_read_priv(DU_TMR_VAULT_UNLOCK_END_MS);
+    int16_t  temp_x10   = (int16_t)(int32_t)du_tmr_read_priv(DU_TMR_TEMP_X10_C);
+    int16_t  thr_x10    = (int16_t)(int32_t)du_tmr_read_priv(DU_TMR_VAULT_TEMP_THR_X10);
+    uint16_t aux_mv     = (uint16_t)du_tmr_read_priv(DU_TMR_AUX_MV);
+
+    out->state         = st;
+    out->fails         = (uint8_t)du_tmr_read_priv(DU_TMR_VAULT_FAILS);
+    out->lockout_rem_s = (st == VAULT_LOCKOUT && (int32_t)(lock_end - now) > 0)
+                         ? (uint16_t)(((uint32_t)(lock_end - now) + 999U) / 1000U) : 0U;
+    out->unlock_rem_s  = (st == VAULT_UNLOCKED && (int32_t)(unlock_end - now) > 0)
+                         ? (uint16_t)(((uint32_t)(unlock_end - now) + 999U) / 1000U) : 0U;
+    out->tamper_flags  = (uint16_t)du_tmr_read_priv(DU_TMR_VAULT_TAMPER_FLAGS);
+    out->cfg_flags     = (uint16_t)du_tmr_read_priv(DU_TMR_VAULT_CFG_FLAGS);
+    out->temp_thr_x10  = thr_x10;
+    out->door_blocked  = (uint8_t)du_tmr_read_priv(DU_TMR_PHOTO_STATE);
+    out->light_alert   = (aux_mv < 1200U) ? 1U : 0U;
+    out->temp_alert    = (temp_x10 >= thr_x10) ? 1U : 0U;
+}
+
+static void vault_lock_priv(uint16_t tamper_reason)
+{
+    uint32_t now = millis();
+    VaultState cur_st = vault_read_state_priv();
+    uint32_t lock_end = du_tmr_read_priv(DU_TMR_VAULT_LOCKOUT_END_MS);
+
+    if (tamper_reason != 0U) {
+        uint16_t tf = (uint16_t)(du_tmr_read_priv(DU_TMR_VAULT_TAMPER_FLAGS) | tamper_reason);
+        du_tmr_write_priv(DU_TMR_VAULT_TAMPER_FLAGS, tf);
+        if (!(cur_st == VAULT_LOCKOUT && lock_end != 0U && (int32_t)(lock_end - now) > 0)) {
+            du_tmr_write_priv(DU_TMR_VAULT_STATE, VAULT_ALARM);
+            du_seg_set_text_priv("ALRT----");
+        }
+        du_tmr_write_priv(DU_TMR_BEEP_MODE, BEEP_MODE_ALARM);
+    } else if (cur_st == VAULT_LOCKOUT && lock_end != 0U && (int32_t)(lock_end - now) > 0) {
+        /* 安全防线：活跃 30 s 错密锁止期内严禁通过上锁/LOCK 绕过倒计时 */
+        du_tmr_write_priv(DU_TMR_VAULT_STATE, VAULT_LOCKOUT);
+    } else if (cur_st == VAULT_ALARM) {
+        /* 安全防线：告警态严禁免密上锁清除，须验密或经授权解除 */
+        du_tmr_write_priv(DU_TMR_VAULT_STATE, VAULT_ALARM);
+    } else {
+        du_tmr_write_priv(DU_TMR_VAULT_STATE,        VAULT_LOCKED);
+        du_tmr_write_priv(DU_TMR_BEEP_MODE,          BEEP_MODE_OFF);
+        du_req_beep_cmd_priv(3U, 0U);
+        du_seg_set_text_priv("LOCK----");
+    }
+    du_tmr_write_priv(DU_TMR_VAULT_UNLOCK_END_MS, 0U);
+    du_tmr_write_priv(DU_TMR_SERVO_ANGLE,         0U);
+    du_tmr_write_priv(DU_TMR_RELAY_ON,            0U);
+    du_tmr_write_priv(DU_TMR_DC_RUN,              0U);
+    du_tmr_write_priv(DU_TMR_STEPPER_DIR,         STEPPER_STOP);
+    du_tmr_write_priv(DU_TMR_UART_AUTH_OK,        0U);
+    du_persist_save_now();
+}
+
+static void vault_reset_alarm_demo_priv(void)
+{
+    uint32_t now = millis();
+    uint32_t lock_end = du_tmr_read_priv(DU_TMR_VAULT_LOCKOUT_END_MS);
+    du_tmr_write_priv(DU_TMR_SEC_MODE,           SEC_MODE_NORMAL);
+    du_tmr_write_priv(DU_TMR_VAULT_TAMPER_FLAGS, 0U);
+    du_tmr_write_priv(DU_TMR_BEEP_MODE,          BEEP_MODE_OFF);
+    du_req_beep_cmd_priv(3U, 0U);
+    if (lock_end != 0U && (int32_t)(lock_end - now) > 0) {
+        /* 活跃的 30 s 错密防爆破倒计时即使在解急停时也绝不提前绕过 */
+        du_tmr_write_priv(DU_TMR_VAULT_STATE, VAULT_LOCKOUT);
+    } else {
+        du_tmr_write_priv(DU_TMR_VAULT_STATE,          VAULT_LOCKED);
+        du_tmr_write_priv(DU_TMR_VAULT_LOCKOUT_END_MS, 0U);
+        du_seg_set_text_priv("LOCK----");
+    }
+    du_tmr_write_priv(DU_TMR_SERVO_ANGLE, 0U);
+    du_tmr_write_priv(DU_TMR_RELAY_ON,    0U);
+    du_tmr_write_priv(DU_TMR_DC_RUN,      0U);
+    du_tmr_write_priv(DU_TMR_STEPPER_DIR, STEPPER_STOP);
+    du_persist_save_now();
+}
+
+static VaultVerifyRes vault_verify_pin_priv(const char *pin_in, uint32_t now_ms, uint8_t check_user)
+{
+    if (check_user && !rtos_svc_user_read_ok((uint32_t)pin_in, 1U)) {
+        du_inc_cfi_fail();
+        return VAULT_RES_BAD_PIN;
+    }
+    char in_buf[16];
+    du_copy_user_cstr(in_buf, sizeof(in_buf), pin_in, check_user);
+
+    uint32_t lock_end = du_tmr_read_priv(DU_TMR_VAULT_LOCKOUT_END_MS);
+    if (lock_end != 0U && (int32_t)(lock_end - now_ms) > 0) {
+        du_tmr_write_priv(DU_TMR_VAULT_STATE, VAULT_LOCKOUT);
+        vault_wipe_buf(in_buf, sizeof(in_buf));
+        return VAULT_RES_LOCKED;
+    }
+    if ((SecModeState)du_tmr_read_priv(DU_TMR_SEC_MODE) == SEC_MODE_LOCKED) {
+        vault_wipe_buf(in_buf, sizeof(in_buf));
+        return VAULT_RES_SEC_LOCKED;
+    }
+
+    char exp_buf[5];
+    vault_unpack_pin4(du_tmr_read_priv(DU_TMR_VAULT_PIN), exp_buf);
+    uint8_t eq = sec_const_time_pin_eq(in_buf, exp_buf, 4U);
+    vault_wipe_buf(exp_buf, sizeof(exp_buf));
+    vault_wipe_buf(in_buf, sizeof(in_buf));
+
+    if (eq) {
+        du_tmr_write_priv(DU_TMR_VAULT_STATE,          VAULT_UNLOCKED);
+        du_tmr_write_priv(DU_TMR_VAULT_FAILS,          0U);
+        du_tmr_write_priv(DU_TMR_VAULT_LOCKOUT_END_MS, 0U);
+        du_tmr_write_priv(DU_TMR_VAULT_UNLOCK_END_MS,  now_ms + APP_VAULT_AUTO_RELOCK_MS);
+        du_tmr_write_priv(DU_TMR_VAULT_TAMPER_FLAGS,   0U);
+        du_tmr_write_priv(DU_TMR_SEC_MODE,             SEC_MODE_NORMAL);
+        du_tmr_write_priv(DU_TMR_BEEP_MODE,            BEEP_MODE_OFF);
+        du_tmr_write_priv(DU_TMR_SERVO_ANGLE,          90U);
+        du_tmr_write_priv(DU_TMR_RELAY_ON,             1U);
+        du_tmr_write_priv(DU_TMR_UART_AUTH_OK,         1U);
+        du_tmr_write_priv(DU_TMR_UART_AUTH_FAILS,      0U);
+        du_tmr_write_priv(DU_TMR_UART_LOCKED_UNTIL_MS, 0U);
+        du_seg_set_text_priv("OPEN-30S");
+        du_uart_log_priv("VLT: ", "UNLOCK OK", 0U);
+        du_req_beep_cmd_priv(1U, BEEP_SND_TURN_ON);
+        du_persist_save_now();
+        return VAULT_RES_OK;
+    }
+
+    uint32_t fails = du_tmr_read_priv(DU_TMR_VAULT_FAILS) + 1U;
+    du_tmr_write_priv(DU_TMR_VAULT_FAILS,      fails);
+    du_tmr_write_priv(DU_TMR_UART_AUTH_FAILS,  fails);
+    du_tmr_write_priv(DU_TMR_UART_AUTH_OK,     0U);
+    if (fails >= APP_UART_AUTH_MAX_FAIL) {
+        uint32_t le = now_ms + APP_UART_LOCKOUT_MS;
+        du_tmr_write_priv(DU_TMR_VAULT_STATE,          VAULT_LOCKOUT);
+        du_tmr_write_priv(DU_TMR_VAULT_LOCKOUT_END_MS, le);
+        du_tmr_write_priv(DU_TMR_UART_LOCKED_UNTIL_MS, le);
+        du_tmr_write_priv(DU_TMR_VAULT_UNLOCK_END_MS,  0U);
+        du_tmr_write_priv(DU_TMR_SERVO_ANGLE,          0U);
+        du_tmr_write_priv(DU_TMR_RELAY_ON,             0U);
+        du_tmr_write_priv(DU_TMR_DC_RUN,               0U);
+        du_tmr_write_priv(DU_TMR_STEPPER_DIR,          STEPPER_STOP);
+        du_tmr_write_priv(DU_TMR_BEEP_MODE,            BEEP_MODE_ALARM);
+        du_seg_set_text_priv("ERR--30S");
+        du_uart_log_priv("ALM: ", "3xPIN LOCK 30s", 0U);
+        du_persist_save_now();
+        return VAULT_RES_LOCKED;
+    }
+    du_uart_log_priv("WRN: ", "BAD PIN", 0U);
+    du_req_beep_cmd_priv(1U, BEEP_SND_DI);
+    return VAULT_RES_BAD_PIN;
+}
+
+static VaultChangeRes vault_change_pin_priv(const char *old_pin, const char *new_pin, uint32_t now_ms, uint8_t check_user)
+{
+    if (check_user && (!rtos_svc_user_read_ok((uint32_t)old_pin, 1U) ||
+                       !rtos_svc_user_read_ok((uint32_t)new_pin, 1U))) {
+        du_inc_cfi_fail();
+        return VAULT_CHG_FAIL;
+    }
+    if (vault_read_state_priv() != VAULT_UNLOCKED && !du_tmr_read_priv(DU_TMR_UART_AUTH_OK)) {
+        return VAULT_CHG_DENIED;
+    }
+    char obuf[16], nbuf[16];
+    du_copy_user_cstr(obuf, sizeof(obuf), old_pin, check_user);
+    du_copy_user_cstr(nbuf, sizeof(nbuf), new_pin, check_user);
+
+    if (!vault_is_4digits(nbuf) || vault_is_weak_pin(nbuf)) {
+        vault_wipe_buf(obuf, sizeof(obuf));
+        vault_wipe_buf(nbuf, sizeof(nbuf));
+        return VAULT_CHG_WEAK;
+    }
+
+    char exp_buf[5];
+    vault_unpack_pin4(du_tmr_read_priv(DU_TMR_VAULT_PIN), exp_buf);
+    uint8_t eq = sec_const_time_pin_eq(obuf, exp_buf, 4U);
+    vault_wipe_buf(exp_buf, sizeof(exp_buf));
+    vault_wipe_buf(obuf, sizeof(obuf));
+
+    if (!eq) {
+        vault_wipe_buf(nbuf, sizeof(nbuf));
+        du_req_beep_cmd_priv(1U, BEEP_SND_ALARM);
+        du_uart_log_priv("WRN: ", "CHG PIN BAD OLD", 0U);
+        return VAULT_CHG_FAIL;
+    }
+
+    uint32_t packed = vault_pack_pin4(nbuf);
+    vault_wipe_buf(nbuf, sizeof(nbuf));
+    du_tmr_write_priv(DU_TMR_VAULT_PIN, packed);
+    du_tmr_write_priv(DU_TMR_VAULT_UNLOCK_END_MS, now_ms + APP_VAULT_AUTO_RELOCK_MS);
+    du_uart_log_priv("VLT: ", "PIN CHANGED OK", 0U);
+    du_req_beep_cmd_priv(1U, BEEP_SND_TURN_ON);
+    du_persist_save_now();
+    return VAULT_CHG_OK;
+}
+
 static void du_uart_enqueue_tx_priv(const char *s, uint8_t check_user)
 {
     if (!s) return;
@@ -946,7 +1297,7 @@ static void du_copy_user_cstr(char *dst, uint32_t dst_sz, const char *src, uint8
             break;
         }
         char ch = src[i];
-        if (ch == '\0') break;
+        if (ch == '\0' || ch == '\r' || ch == '\n') break;
         dst[i++] = ch;
     }
     dst[i] = '\0';
@@ -999,7 +1350,6 @@ static void du_uart_read_logs_priv(char out_lines[DU_UART_LOG_LINES][DU_UART_LIN
 static void du_emergency_stop_all_priv(uint8_t lock_alarm)
 {
     du_tmr_write_priv(DU_TMR_DC_RUN,      0U);
-    du_tmr_write_priv(DU_TMR_SERVO_SWEEP, 0U);
     du_tmr_write_priv(DU_TMR_STEPPER_DIR, STEPPER_STOP);
     du_tmr_write_priv(DU_TMR_RELAY_ON,    0U);
     du_tmr_write_priv(DU_TMR_LED_MODE,    LED_MODE_MANUAL);
@@ -1007,8 +1357,13 @@ static void du_emergency_stop_all_priv(uint8_t lock_alarm)
     du_tmr_write_priv(DU_TMR_LED_G,       0U);
     du_tmr_write_priv(DU_TMR_LED_B,       0U);
     if (lock_alarm) {
-        du_tmr_write_priv(DU_TMR_SEC_MODE,  SEC_MODE_EMERGENCY);
-        du_tmr_write_priv(DU_TMR_BEEP_MODE, BEEP_MODE_ALARM);
+        du_tmr_write_priv(DU_TMR_SEC_MODE,           SEC_MODE_EMERGENCY);
+        du_tmr_write_priv(DU_TMR_BEEP_MODE,          BEEP_MODE_ALARM);
+        du_tmr_write_priv(DU_TMR_VAULT_STATE,        VAULT_ALARM);
+        du_tmr_write_priv(DU_TMR_VAULT_TAMPER_FLAGS, du_tmr_read_priv(DU_TMR_VAULT_TAMPER_FLAGS) | VAULT_TAMP_ESTOP);
+        du_tmr_write_priv(DU_TMR_SERVO_ANGLE,        0U);
+        du_tmr_write_priv(DU_TMR_UART_AUTH_OK,       0U);
+        du_seg_set_text_priv("ESTOP---");
     } else {
         du_tmr_write_priv(DU_TMR_BEEP_MODE, BEEP_MODE_OFF);
         du_req_beep_cmd_priv(3U, 0U);
@@ -1048,7 +1403,7 @@ uint32_t du_svc_handle(uint32_t op, uint32_t a1, uint32_t a2, uint32_t a3)
             du_req_beep_cmd_priv((uint8_t)a1, (uint16_t)a2);
             return 0U;
         case DU_SVC_SYS_ACTION: {
-            if (a1 > (uint32_t)DU_ACT_RNG_SAMPLE) {
+            if (a1 > (uint32_t)DU_ACT_CHALLENGE) {
                 du_inc_cfi_fail();
                 return 0U;
             }
@@ -1086,32 +1441,6 @@ uint32_t du_svc_handle(uint32_t op, uint32_t a1, uint32_t a2, uint32_t a3)
             }
             du_tmr_write_priv(DU_TMR_RELAY_ON, nv);
             return 0U;
-        }
-        case DU_SVC_SW_RUN_WRITE: {
-            uint8_t run = a1 ? 1U : 0U;
-            uint32_t now_ms = a2;
-            uint8_t cur = (uint8_t)du_tmr_read_priv(DU_TMR_SW_RUNNING);
-            if (run && !cur) {
-                du_tmr_write_priv(DU_TMR_SW_START_MS, now_ms);
-                du_tmr_write_priv(DU_TMR_SW_RUNNING, 1U);
-            } else if (!run && cur) {
-                uint32_t total = du_tmr_read_priv(DU_TMR_SW_ACCUM_MS) +
-                                 (uint32_t)(now_ms - du_tmr_read_priv(DU_TMR_SW_START_MS));
-                du_tmr_write_priv(DU_TMR_SW_ACCUM_MS, total);
-                du_tmr_write_priv(DU_TMR_SW_RUNNING, 0U);
-            }
-            return 0U;
-        }
-        case DU_SVC_SW_RESET:
-            du_tmr_write_priv(DU_TMR_SW_ACCUM_MS, 0U);
-            du_tmr_write_priv(DU_TMR_SW_START_MS, a1);
-            return 0U;
-        case DU_SVC_SW_CALC: {
-            uint32_t acc = du_tmr_read_priv(DU_TMR_SW_ACCUM_MS);
-            if (du_tmr_read_priv(DU_TMR_SW_RUNNING)) {
-                acc += (uint32_t)(a1 - du_tmr_read_priv(DU_TMR_SW_START_MS));
-            }
-            return acc;
         }
         case DU_SVC_SEG_PUSH:
             du_seg_push_char_priv((char)a1);
@@ -1220,6 +1549,28 @@ uint32_t du_svc_handle(uint32_t op, uint32_t a1, uint32_t a2, uint32_t a3)
             du_irq_unlock(key);
             return 1U;
         }
+        case DU_SVC_VAULT_GET_SNAP:
+            if (!rtos_svc_user_write_ok(a1, sizeof(VaultSnapshot))) {
+                du_inc_cfi_fail();
+                return 0U;
+            }
+            vault_get_snapshot_priv((VaultSnapshot *)a1);
+            return 0U;
+        case DU_SVC_VAULT_VERIFY:
+            return (uint32_t)vault_verify_pin_priv((const char *)a1, a2, 1U);
+        case DU_SVC_VAULT_CHANGE:
+            return (uint32_t)vault_change_pin_priv((const char *)a1, (const char *)a2, a3, 1U);
+        case DU_SVC_VAULT_LOCK:
+            vault_lock_priv((uint16_t)a1);
+            return 0U;
+        case DU_SVC_VAULT_EXTEND:
+            if (vault_read_state_priv() == VAULT_UNLOCKED) {
+                du_tmr_write_priv(DU_TMR_VAULT_UNLOCK_END_MS, a1 + APP_VAULT_AUTO_RELOCK_MS);
+            }
+            return 0U;
+        case DU_SVC_VAULT_CLEAR_ALARM:
+            vault_reset_alarm_demo_priv();
+            return 0U;
         default:
             du_inc_cfi_fail();
             return 0U;
@@ -1356,8 +1707,6 @@ void du_write_dc_motor(uint8_t run, uint8_t dir, uint8_t duty)
 
 uint8_t du_read_servo_angle(void) { return (uint8_t)du_tmr_read(DU_TMR_SERVO_ANGLE); }
 void du_write_servo_angle(uint8_t deg) { du_tmr_write(DU_TMR_SERVO_ANGLE, deg); }
-uint8_t du_read_servo_sweep(void) { return (uint8_t)du_tmr_read(DU_TMR_SERVO_SWEEP); }
-void du_write_servo_sweep(uint8_t en) { du_tmr_write(DU_TMR_SERVO_SWEEP, en ? 1U : 0U); }
 
 StepperDir du_read_stepper_dir(void) { return (StepperDir)du_tmr_read(DU_TMR_STEPPER_DIR); }
 void du_write_stepper_dir(StepperDir dir) { du_tmr_write(DU_TMR_STEPPER_DIR, (uint32_t)dir); }
@@ -1386,32 +1735,6 @@ void du_write_relay(uint8_t on)
     (void)du_svc_handle(DU_SVC_RELAY_WRITE, on ? 1U : 0U, 0U, 0U);
 }
 
-void du_write_sw_running(uint8_t run, uint32_t now_ms)
-{
-    if (rtos_in_unprivileged()) {
-        (void)rtos_svc_du_call(DU_SVC_SW_RUN_WRITE, run ? 1U : 0U, now_ms, 0U);
-        return;
-    }
-    (void)du_svc_handle(DU_SVC_SW_RUN_WRITE, run ? 1U : 0U, now_ms, 0U);
-}
-
-void du_reset_stopwatch(uint32_t now_ms)
-{
-    if (rtos_in_unprivileged()) {
-        (void)rtos_svc_du_call(DU_SVC_SW_RESET, now_ms, 0U, 0U);
-        return;
-    }
-    (void)du_svc_handle(DU_SVC_SW_RESET, now_ms, 0U, 0U);
-}
-
-uint32_t du_calc_stopwatch_ms(uint32_t now_ms)
-{
-    if (rtos_in_unprivileged()) {
-        return rtos_svc_du_call(DU_SVC_SW_CALC, now_ms, 0U, 0U);
-    }
-    return du_svc_handle(DU_SVC_SW_CALC, now_ms, 0U, 0U);
-}
-
 void du_update_keys_hw(uint8_t k1_down, uint8_t k2_down, uint8_t k1_rise, uint8_t k2_rise, uint8_t photo_blk)
 {
     du_tmr_write_priv(DU_TMR_KEY1_DOWN,   k1_down ? 1U : 0U);
@@ -1419,11 +1742,9 @@ void du_update_keys_hw(uint8_t k1_down, uint8_t k2_down, uint8_t k1_rise, uint8_
     du_tmr_write_priv(DU_TMR_PHOTO_STATE, photo_blk ? 1U : 0U);
     if (k1_rise) {
         du_tmr_write_priv(DU_TMR_KEY1_CNT, du_tmr_read_priv(DU_TMR_KEY1_CNT) + 1U);
-        du_seg_push_char_priv('1');
     }
     if (k2_rise) {
         du_tmr_write_priv(DU_TMR_KEY2_CNT, du_tmr_read_priv(DU_TMR_KEY2_CNT) + 1U);
-        du_seg_push_char_priv('2');
     }
 }
 
@@ -1733,4 +2054,85 @@ void du_lcd_dma_fill_chunk(uint16_t color, uint32_t chunk_pixels)
     } else {
         (void)du_svc_handle(DU_SVC_LCD_DMA_FILL, (uint32_t)color, chunk_pixels, 0U);
     }
+}
+
+void du_get_vault_snapshot(VaultSnapshot *out)
+{
+    if (!out) return;
+    if (rtos_in_unprivileged()) {
+        (void)rtos_svc_du_call(DU_SVC_VAULT_GET_SNAP, (uint32_t)out, 0U, 0U);
+    } else {
+        vault_get_snapshot_priv(out);
+    }
+}
+
+VaultVerifyRes du_vault_verify_pin(const char *pin4, uint32_t now_ms)
+{
+    if (!pin4) return VAULT_RES_BAD_PIN;
+    if (rtos_in_unprivileged()) {
+        return (VaultVerifyRes)rtos_svc_du_call(DU_SVC_VAULT_VERIFY, (uint32_t)pin4, now_ms, 0U);
+    }
+    return vault_verify_pin_priv(pin4, now_ms, 0U);
+}
+
+VaultChangeRes du_vault_change_pin(const char *old_pin4, const char *new_pin4, uint32_t now_ms)
+{
+    if (!old_pin4 || !new_pin4) return VAULT_CHG_FAIL;
+    if (rtos_in_unprivileged()) {
+        return (VaultChangeRes)rtos_svc_du_call(DU_SVC_VAULT_CHANGE, (uint32_t)old_pin4, (uint32_t)new_pin4, now_ms);
+    }
+    return vault_change_pin_priv(old_pin4, new_pin4, now_ms, 0U);
+}
+
+void du_vault_lock(uint16_t tamper_reason)
+{
+    if (rtos_in_unprivileged()) {
+        (void)rtos_svc_du_call(DU_SVC_VAULT_LOCK, (uint32_t)tamper_reason, 0U, 0U);
+    } else {
+        vault_lock_priv(tamper_reason);
+    }
+}
+
+void du_vault_extend_unlock(uint32_t now_ms)
+{
+    if (rtos_in_unprivileged()) {
+        (void)rtos_svc_du_call(DU_SVC_VAULT_EXTEND, now_ms, 0U, 0U);
+    } else if (vault_read_state_priv() == VAULT_UNLOCKED) {
+        du_tmr_write_priv(DU_TMR_VAULT_UNLOCK_END_MS, now_ms + APP_VAULT_AUTO_RELOCK_MS);
+    }
+}
+
+void du_vault_set_cfg(uint16_t cfg_flags)
+{
+    du_tmr_write(DU_TMR_VAULT_CFG_FLAGS, (uint32_t)cfg_flags);
+}
+
+void du_vault_set_temp_thr(int16_t temp_thr_x10)
+{
+    du_tmr_write(DU_TMR_VAULT_TEMP_THR_X10, (uint32_t)(int32_t)temp_thr_x10);
+}
+
+void du_vault_trigger_tamper(uint16_t tamper_reason)
+{
+    du_vault_lock(tamper_reason ? tamper_reason : VAULT_TAMP_DOOR);
+}
+
+void du_vault_reset_alarm_demo(void)
+{
+    if (rtos_in_unprivileged()) {
+        (void)rtos_svc_du_call(DU_SVC_VAULT_CLEAR_ALARM, 0U, 0U, 0U);
+    } else {
+        vault_reset_alarm_demo_priv();
+    }
+}
+
+void du_vault_clear_lockout_hil(void)
+{
+    du_tmr_write_priv(DU_TMR_VAULT_STATE,          VAULT_LOCKED);
+    du_tmr_write_priv(DU_TMR_VAULT_FAILS,          0U);
+    du_tmr_write_priv(DU_TMR_VAULT_LOCKOUT_END_MS, 0U);
+    du_tmr_write_priv(DU_TMR_UART_LOCKED_UNTIL_MS, 0U);
+    du_tmr_write_priv(DU_TMR_UART_AUTH_FAILS,      0U);
+    du_tmr_write_priv(DU_TMR_BEEP_MODE,            BEEP_MODE_OFF);
+    du_req_beep_cmd_priv(3U, 0U);
 }

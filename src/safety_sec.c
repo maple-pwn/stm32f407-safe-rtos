@@ -15,17 +15,17 @@
 #include "drv_buzzer.h"
 #include "rtos.h"
 
-static uint32_t s_prng_fallback = 0x13572468UL; /* 硬件 RNG 故障/不可用时的软件 xorshift32 状态 */
-static volatile uint32_t s_dummy_sink = 0U;     /* 哑运算结果汇点，防止编译器优化消除 */
+APP_KPRIV_BSS static uint32_t s_prng_fallback;          /* 硬件 RNG 故障/不可用时的软件 xorshift32 状态 */
+APP_KPRIV_BSS static volatile uint32_t s_dummy_sink;    /* 哑运算结果汇点，防止编译器优化消除 */
 APP_KPRIV_BSS static volatile uint8_t  s_wdt_starve_mode; /* 看门狗测试模式：0=正常, 1=停喂IWDG, 2=WWDG早喂违例 */
 APP_KPRIV_BSS static uint8_t  s_reg_slice_idx;            /* 8 分片寄存器刷新当前索引 (0..7) */
 APP_KPRIV_BSS static uint32_t s_slice_repair_acc;         /* 本轮 8 分片累计修复项数 */
 
-/* Class B 自检与随机执行观测变量（随机计数放 CCMRAM，零主 SRAM 增量） */
-__attribute__((used)) volatile uint32_t g_ram_march_ok;       /* 上电汇编 RAM March C- 结果 (1=通过) */
-__attribute__((used)) volatile uint32_t g_flash_crc_passes = 0U; /* Flash HW-CRC32 巡检通过轮数 */
-__attribute__((used)) volatile uint32_t g_flash_crc_fails  = 0U; /* Flash HW-CRC32 校验失败次数 */
-__attribute__((used)) volatile uint32_t g_pvd_events       = 0U; /* PVD 2.9V 掉电事件计数 */
+/* Class B 自检与随机执行观测变量（安全关键计数迁入 .kpriv，随机计数放 CCMRAM，零主 SRAM 增量） */
+APP_KPRIV_BSS __attribute__((used)) volatile uint32_t g_ram_march_ok;       /* 上电汇编 RAM March C- 结果 (1=通过) */
+APP_KPRIV_BSS __attribute__((used)) volatile uint32_t g_flash_crc_passes;   /* Flash HW-CRC32 巡检通过轮数 */
+APP_KPRIV_BSS __attribute__((used)) volatile uint32_t g_flash_crc_fails;    /* Flash HW-CRC32 校验失败次数 */
+APP_KPRIV_BSS __attribute__((used)) volatile uint32_t g_pvd_events;         /* PVD 2.9V 掉电事件计数 */
 APP_CCM_BSS __attribute__((used)) volatile uint32_t g_sec_rand_seq_ops; /* 乱序洗牌累计执行次数 */
 APP_CCM_BSS __attribute__((used)) volatile uint32_t g_sec_rand_eq_a;    /* 随机等价实现路径 A 命中次数 */
 APP_CCM_BSS __attribute__((used)) volatile uint32_t g_sec_rand_eq_b;    /* 随机等价实现路径 B 命中次数 */
@@ -374,8 +374,8 @@ void safety_mpu_init(void)
     mpu_set_region(3U, 0x10000000UL, 15U, 1U, 3U, 0U, 0U, 1U, 0U, 0x00U);
     /* Region 4: 0x40000000 (512 MB APB/AHB1/AHB2 外设) 仅特权 RW (AP=1), 非特权写直接 MemManage */
     mpu_set_region(4U, 0x40000000UL, 28U, 1U, 1U, 0U, 1U, 0U, 1U, 0x00U);
-    /* Region 5: 0x10000000 (4 KB 启用 SRD=0xC0 禁用高 2×512B 子区 -> 3 KB .kpriv) 特权 RW / 非特权 RO */
-    mpu_set_region(5U, 0x10000000UL, 11U, 1U, 2U, 0U, 0U, 1U, 0U, 0xC0U);
+    /* Region 5: 0x10000000 (4 KB 启用 SRD=0xE0 禁用高 3×512B 子区 -> 2.5 KB .kpriv) 特权 RW / 非特权 RO */
+    mpu_set_region(5U, 0x10000000UL, 11U, 1U, 2U, 0U, 0U, 1U, 0U, 0xE0U);
     /* Region 6: 0x60000000 (256 MB FSMC 彩屏总线) 全模式 RW, Strongly-Ordered 强序 */
     mpu_set_region(6U, 0x60000000UL, 27U, 1U, 3U, 0U, 0U, 0U, 0U, 0x00U);
     /* Region 7: 动态任务栈底 32B Guard，由 PendSV 切换时写入，初始化阶段先禁用 */

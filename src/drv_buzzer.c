@@ -67,13 +67,13 @@ static const BeepSegment * const MUSIC_LIST[BEEP_SND_COUNT] = {
     MUSIC_ALARM
 };
 
-static const BeepSegment * volatile s_track_head = (const BeepSegment *)0;
-static volatile uint16_t s_seg_idx      = 0U;
-static volatile uint16_t s_remain_ms    = 0U;
-static volatile uint8_t  s_beep_out     = 0U;
-static volatile uint8_t  s_continuous   = 0U;
-static volatile uint32_t s_play_cnt     = 0U;
-static volatile uint16_t s_custom_ms    = 0U;
+APP_CCM_BSS static const BeepSegment * volatile s_track_head;
+APP_CCM_BSS static volatile uint16_t s_seg_idx;
+APP_CCM_BSS static volatile uint16_t s_remain_ms;
+APP_CCM_BSS static volatile uint8_t  s_beep_out;
+APP_CCM_BSS static volatile uint8_t  s_continuous;
+APP_CCM_BSS static volatile uint32_t s_play_cnt;
+APP_CCM_BSS static volatile uint16_t s_custom_ms;
 
 /* 1 ms SysTick 钩子入口：覆盖 system_stm32f407.c 中的弱定义 */
 void drv_buzzer_systick_hook(void)
